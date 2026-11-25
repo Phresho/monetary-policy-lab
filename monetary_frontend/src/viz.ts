@@ -12,6 +12,7 @@ export type Mode = 'light' | 'dark';
 const THEMES = {
   light: {
     inflation: '#2a78d6', rate: '#eb6834', real: '#1baf7a',
+    money: '#003299', goods: '#f08a00',   // circuit map wires: ECB blue for money, orange for goods
     rates: ['#eb6834', '#c24e1d', '#963a12', '#66260a'],
     seq: ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'],
     sectors: ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948'],
@@ -21,6 +22,7 @@ const THEMES = {
   },
   dark: {
     inflation: '#3987e5', rate: '#d95926', real: '#199e70',
+    money: '#6f93ff', goods: '#f5a030',   // ECB blue lifted so it reads on the dark surface
     rates: ['#d95926', '#e8733f', '#f29a70', '#f7c2a5'],
     seq: ['#104281', '#184f95', '#256abf', '#3987e5', '#6da7ec', '#9ec5f4', '#cde2fb'],
     sectors: ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767'],

@@ -281,7 +281,7 @@ def agent_flows() -> list[dict]:
 # Boxes of the drawing that make up the plant (the user's plant figure) and the blocks of the loop around it.
 PLANT_BOXES = {"Households", "Banks", "Wholesale banks", "Retail banks", "Fiscal Authority", "NFC",
                "Domestic goods producers", "Capital producers", "Foreign Sector"}
-LOOP_BOXES = {"Central Bank": "Controller", "CPI values": "Output", "Shock": "Disturbance"}
+LOOP_BOXES = {"Central Bank": "Controller", "CPI values": "Output", "Shock": "Economic shock"}
 DASH_GROUPS = {   # the signal-only sources outside the plant boxes, by what they describe
     "Interest rates": ["R_Savings", "R_D", "R_wholesale", "R_retail", "R_ret_target", "y_LT", "R_for", "Coupon_LT", "Leverage"],
     "Balance sheets and stocks": ["Savings_Account_Balance", "B_loanbal", "B_NW", "Capital_Stock", "Government_Debt", "Issuance",

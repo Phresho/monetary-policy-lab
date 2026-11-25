@@ -305,3 +305,9 @@ button.mode { border:0; cursor:pointer; } button.mode:hover:not(:disabled) { box
 /* the selected part of the PID figure */
 .schem .pid-part.on rect, .schem .pid-part.on circle { stroke:var(--orange, #eb6834) !important; stroke-width:3.2 !important; }
 .schem .pid-part.on text { fill:var(--orange-ink, #b4461b); }
+/* breadboard under the circuit when zoomed in on the components */
+:root { --bb-board:#f3efe3; --bb-hole:#aaa496; --bb-groove:#dfd8c7; --bb-red:#d63b30; --bb-blue:#1f4fc4; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bb-board:#25251f; --bb-hole:#4b4a44; --bb-groove:#1b1b17; --bb-red:#e66767; --bb-blue:#6f93ff; } }
+:root[data-theme="dark"] { --bb-board:#25251f; --bb-hole:#4b4a44; --bb-groove:#1b1b17; --bb-red:#e66767; --bb-blue:#6f93ff; }
+.schem .bb-board { fill:var(--bb-board); } .schem .bb-hole { fill:var(--bb-hole); } .schem .bb-groove { fill:var(--bb-groove); }
+.schem .bb-red, .schem .bb-blue { stroke-width:5; opacity:.7; } .schem .bb-red { stroke:var(--bb-red); } .schem .bb-blue { stroke:var(--bb-blue); }

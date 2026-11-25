@@ -218,7 +218,7 @@ def test_flows_between_agents_run_the_right_way():
 
 
 def test_dashboard_holds_the_imported_variables_only():
-    """Signal-only sources outside the plant boxes and the loop blocks (controller, output, disturbance)."""
+    """Signal-only sources outside the plant boxes and the loop blocks (controller, output, economic shock)."""
     d = schematic.dashboard()
     refs = {x["ref"] for x in d}
     assert {"R_retail", "B_NW", "Capital_Stock", "Exchange_rate", "APP", "GDP_real"} <= refs

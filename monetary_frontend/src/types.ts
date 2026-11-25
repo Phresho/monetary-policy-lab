@@ -16,7 +16,7 @@ export interface Catalogue {
   constants: ConstantVar[];
 }
 // A source with a fixed number in the netlist (flat over a run); min, max and the shown value are in display units (value x scale).
-export interface ConstantVar { name: string; ref: string; label: string; info: string; unit: string; scale: number; min: number; max: number; value: number; flow: boolean }
+export interface ConstantVar { name: string; ref: string; label: string; info: string; unit: string; scale: number; min: number; max: number; value: number; flow: boolean; param?: boolean }
 
 export function autoLabel(id: number, s: Scenario): string {
   return `#${id} ` + (s.closed ? `rule Kp ${s.kp} · Ki ${s.ki} · Kd ${s.kd}` : `rate ${s.rate_pct}% ${s.step_pct >= 0 ? '+' : ''}${s.step_pct} pt`);

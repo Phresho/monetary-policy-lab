@@ -34,6 +34,14 @@ CONST_INFO = {
     "Goods_Imported": ("Imported goods", "Fixed import flow of the foreign sector (paid at the exchange rate).", "/time unit", 1, (0.0, 0.2)),
     "Goods_Exported": ("Exported goods", "Fixed export flow of the foreign sector (earned at the exchange rate).", "/time unit", 1, (0.0, 0.2)),
 }
+# Tax rates: .param values of the netlist (the households' tax bill B§Tax_Expense reads them), changeable in the same
+# panel. tau_D and tau_Wf are in the netlist too but nothing reads them, so they are left out.
+PARAM_INFO = {
+    "tau_C": ("Consumption tax rate τ_C", "Tax on household consumption (VAT): τ_C × consumption L_cons goes to the fiscal authority.", "%", 100, (0.0, 50.0)),
+    "tau_N": ("Labour income tax rate τ_N", "Tax on the households' labour income: τ_N × Income.", "%", 100, (0.0, 60.0)),
+    "tau_Wh": ("Employee social contributions τ_Wh", "Social security paid by households on their labour income: τ_Wh × Income.", "%", 100, (0.0, 50.0)),
+    "tau_K": ("Capital income tax rate τ_K", "Tax on the households' capital income: τ_K × Capital_Income.", "%", 100, (0.0, 60.0)),
+}
 _CONST_RE = re.compile(r"^B§(\w+)\s+(\S+)\s+(\S+)\s+I\s*=\s*([-+]?[0-9.]+(?:[eE][-+]?\d+)?)\s*$")
 
 
@@ -48,6 +56,11 @@ def _constants() -> dict[str, dict]:
                                                              (min(0.0, 2 * value), max(1.0, 2 * abs(value)))))
         out[ref] = {"name": f"B§{ref}", "ref": ref, "label": label, "info": info, "unit": unit, "scale": scale,
                     "min": bounds[0], "max": bounds[1], "value": value, "flow": m.group(2) != "0" or m.group(3) != "0"}
+    params = ng.parse_params(nl.read_model())
+    for ref, (label, info, unit, scale, bounds) in PARAM_INFO.items():
+        if ref.lower() in params:
+            out[ref] = {"name": ref, "ref": ref, "label": label, "info": info, "unit": unit, "scale": scale,
+                        "min": bounds[0], "max": bounds[1], "value": float(params[ref.lower()]), "flow": False, "param": True}
     return out
 
 
@@ -103,7 +116,10 @@ def build(s: Scenario) -> list[str]:
         i = nl._index(lines, "B§R 0 0 ")
         lines[i] = f"B§R 0 0 I =if(time<{s.step_time:g}, {s.rate_pct / 100:.8g}, {(s.rate_pct + s.step_pct) / 100:.8g})"
     for ref, value in s.constants.items():
-        nl.set_constant(lines, ref, value)
+        if CONSTANTS[ref].get("param"):
+            nl.set_param(lines, ref, value)
+        else:
+            nl.set_constant(lines, ref, value)
     return lines
 
 
