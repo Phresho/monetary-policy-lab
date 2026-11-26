@@ -3,6 +3,10 @@ export interface Scenario {
   kp: number; ki: number; kd: number; derivative: 'filtered' | 'netlist'; tau_d: number;
   r_star: number; target_pct: number; t_start: number;
   rate_pct: number; step_pct: number; step_time: number;
+  // closed loop: the rate moves only at meetings (every meeting_weeks), one step of meeting_step_bp toward the rule
+  meetings: boolean; meeting_weeks: number; meeting_step_bp: number; meeting_max_steps: number;
+  // financial crisis (2008): a write-off of bank net worth (% of its start value) at crisis_time over crisis_width (time units)
+  crisis: boolean; crisis_loss_pct: number; crisis_time: number; crisis_width: number;
   constants?: Record<string, number>;   // changeable model variables {ref: value in model units}
 }
 export interface Series { label: string; unit: string; values: number[] }
@@ -19,5 +23,6 @@ export interface Catalogue {
 export interface ConstantVar { name: string; ref: string; label: string; info: string; unit: string; scale: number; min: number; max: number; value: number; flow: boolean; param?: boolean }
 
 export function autoLabel(id: number, s: Scenario): string {
-  return `#${id} ` + (s.closed ? `rule Kp ${s.kp} · Ki ${s.ki} · Kd ${s.kd}` : `rate ${s.rate_pct}% ${s.step_pct >= 0 ? '+' : ''}${s.step_pct} pt`);
+  const policy = s.closed ? `rule Kp ${s.kp} · Ki ${s.ki} · Kd ${s.kd}${s.meetings ? ` · meetings ${s.meeting_weeks} wk / ${s.meeting_step_bp}–${s.meeting_step_bp * s.meeting_max_steps} bp` : ''}` : s.step_pct === 0 ? `fixed rate ${s.rate_pct}%` : `rate ${s.rate_pct}% ${s.step_pct >= 0 ? '+' : ''}${s.step_pct} pt`;
+  return `#${id} ` + policy + (s.crisis ? ` · 2008 crisis −${s.crisis_loss_pct}% NW` : '');
 }

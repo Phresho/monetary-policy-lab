@@ -85,6 +85,22 @@ class Scenario(BaseModel):
     rate_pct: float = Field(2.0, ge=-1, le=10)
     step_pct: float = Field(0.5, ge=-5, le=5)
     step_time: float = Field(400.0, ge=0, le=1600)
+    # Rate decisions at meetings (closed loop): the policy rate moves only at a meeting, every meeting_weeks, and then by
+    # a whole number of steps of meeting_step_bp toward the smoothed rule V(n_rate): the gap rounded to steps (no move
+    # when it is under half a step), at most meeting_max_steps (25 bp x 3 = 75 bp, as the ECB's largest moves in 2022).
+    # Without meetings the rate follows V(n_rate) continuously.
+    meetings: bool = False
+    meeting_weeks: float = Field(6.0, ge=1, le=26)
+    meeting_step_bp: float = Field(25.0, ge=5, le=100)
+    meeting_max_steps: int = Field(3, ge=1, le=8)
+    # Financial crisis (2008): a write-off of bank capital. Bank net worth B_NW loses crisis_loss_pct % of its start
+    # value NW0 over about crisis_width time units around crisis_time (a smooth step); banks then rebuild it from
+    # retained profit. Lower net worth raises leverage, so the wholesale spread rises and the incentive to borrow
+    # falls (Phi_target / Leverage)^n_lev: fewer loans, less investment, a smaller capital stock and less output.
+    crisis: bool = False
+    crisis_loss_pct: float = Field(40.0, ge=0, le=80)
+    crisis_time: float = Field(400.0, ge=0, le=1600)
+    crisis_width: float = Field(30.0, ge=1, le=240)
     # Changeable model variables {ref: value in model units}; missing ones keep the netlist's value
     constants: dict[str, float] = Field(default_factory=dict)
 
@@ -102,6 +118,66 @@ class Scenario(BaseModel):
 
 
 TARGET_OLD = "B§Target_CPI 0 0 I=0.02"
+NW_OLD = ("B_NW 0 0 I=NW0+idt(((I(R_wholesale)-I(R))*I(B_loanbal)+(I(y_LT)-I(R))*I(B_L_bank)+(I(R_for)-I(R))*I(B_F_eur))/120"
+          "-div_leak*I(B_NW))")
+
+
+MEET_W, MEET_TAU = 1.0, 0.1   # decision window (time units) and the settling time of the sample-and-holds in it
+
+
+def add_meetings(lines: list[str], weeks: float, step_bp: float, r_start: float, max_steps: int = 1) -> None:
+    """Closed loop: the policy rate as a staircase decided at meetings, every `weeks` weeks (120 time units = 1 year).
+    In the last 3 time units before a meeting the gap between the smoothed rule V(n_rate) and the rate is sampled and
+    held (Meet_gap), and so is the current level on the step grid (Meet_lvl); in the last unit the cumulative change
+    R_cum moves to that level plus the gap in whole steps (Meet_dir: the gap rounded to steps, so no move when it is
+    under half a step, limited to +-max_steps). B§R is the start rate plus R_cum snapped to the grid, so it jumps by
+    whole steps at the meeting
+    and small integration errors cannot add up. Before the first meeting the rate is r_start (see rest_rate).
+    The decision reads the smoothed rule, not its raw output V(n_pi): each step gives a short spike in inflation
+    (120 d ln P/dt), and the raw rule answers it at the next meeting with a step back, a limit cycle (inflation
+    -28 .. +33 % in a test run, 26 Nov 2026). Smoothing over R15 C8 (207 time units) filters those spikes."""
+    i = nl._index(lines, "B§R 0 0 ")
+    steady_start = "time<t_start" not in lines[i]
+    on = "1" if steady_start else "(time>t_start)"
+    snap = "dR_meet*floor(I(R_cum)/dR_meet+0.5)"
+    lines[i] = f"B§R 0 0 I=R_m0+{snap}"
+    lines[i + 1:i + 1] = [
+        "B§Meet_phase 0 0 I=time-T_meet*floor(time/T_meet)",
+        f"B§Meet_sample 0 0 I=(I(Meet_phase)>T_meet-3*w_meet)*(I(Meet_phase)<T_meet-w_meet)*{on}",
+        f"B§Meet_move 0 0 I=(I(Meet_phase)>T_meet-w_meet)*{on}",
+        "B§Meet_gap 0 0 I=idt(I(Meet_sample)*(V(n_rate)-I(R)-I(Meet_gap))/tau_meet)",
+        f"B§Meet_lvl 0 0 I=idt(I(Meet_sample)*({snap}-I(Meet_lvl))/tau_meet)",
+        "B§Meet_dir 0 0 I=limit(floor(I(Meet_gap)/dR_meet+0.5),-n_meet,n_meet)",
+        "B§R_cum 0 0 I=idt(I(Meet_move)*(I(Meet_lvl)+dR_meet*I(Meet_dir)-I(R_cum))/tau_meet)",
+    ]
+    j = next(k for k, l in enumerate(lines) if l.lower().startswith(".param") and "kp=" in l.lower())
+    lines.insert(j + 1, f".param T_meet={weeks / 52 * UNITS_PER_YEAR:.10g} w_meet={MEET_W:g} tau_meet={MEET_TAU:g} "
+                        f"dR_meet={step_bp / 1e4:.10g} n_meet={max_steps:d} R_m0={r_start:.10g}")
+
+
+def rest_rate(s: Scenario) -> float:
+    """The start rate of a meeting run: the continuous rule's rate at the start (V(n_rate) at the steady state; the
+    netlist's 0.02 without a steady start), rounded to the step grid, so the staircase starts where the continuous
+    rule does and stays on a grid of whole steps (25 bp: 2.50, 2.75, ...)."""
+    step = s.meeting_step_bp / 1e4
+    if not s.steady_start:
+        return round(0.02 / step) * step
+    lines = build(s.model_copy(update={"meetings": False, "crisis": False, "name": ""}))
+    st = _steady(json.dumps(lines))
+    vec, _ = steady._op(lines, st.ic_signals, st.override)
+    return round(float(np.ravel(vec["n_rate"])[0]) / step) * step
+
+
+def add_crisis(lines: list[str], loss: float, t_c: float, width: float) -> None:
+    """The 2008 scenario: B§Crisis, a smooth step 0 -> 1 at t_c (tanh over width / 2 each side), and in B_NW a write-off
+    of `loss` x NW0 that follows it. The loss sits outside the idt(), so the integrator (and the steady-state start
+    value solved for it) is unchanged: before the crisis the run is the baseline. After it, profit minus dividends
+    rebuilds the net worth from the lower level."""
+    nl._replace(lines, NW_OLD, NW_OLD + "-crisis_loss*NW0*I(Crisis)")
+    i = nl._index(lines, "B_NW ")
+    lines.insert(i + 1, "B§Crisis 0 0 I=0.5*(1+tanh((time-t_crisis)/(w_crisis/2)))")
+    j = next(k for k, l in enumerate(lines) if l.lower().startswith(".param") and "nw0=" in l.lower())
+    lines.insert(j + 1, f".param crisis_loss={loss:.10g} t_crisis={t_c:.10g} w_crisis={width:.10g}")
 
 
 def build(s: Scenario) -> list[str]:
@@ -115,6 +191,10 @@ def build(s: Scenario) -> list[str]:
     if not s.closed:
         i = nl._index(lines, "B§R 0 0 ")
         lines[i] = f"B§R 0 0 I =if(time<{s.step_time:g}, {s.rate_pct / 100:.8g}, {(s.rate_pct + s.step_pct) / 100:.8g})"
+    if s.closed and s.meetings:
+        add_meetings(lines, s.meeting_weeks, s.meeting_step_bp, rest_rate(s), s.meeting_max_steps)
+    if s.crisis:
+        add_crisis(lines, s.crisis_loss_pct / 100, s.crisis_time, s.crisis_width)
     for ref, value in s.constants.items():
         if CONSTANTS[ref].get("param"):
             nl.set_param(lines, ref, value)
@@ -145,6 +225,7 @@ SERIES = [
     ("I(B_NW)", "Bank net worth", "level", 1),
     ("I(B_loanbal)", "Loan balance", "level", 1),
     ("I(Government_Debt)", "Government debt", "level", 1),
+    ("I(Domestic_Production)", "Domestic production", "per time unit", 1),
 ]
 
 

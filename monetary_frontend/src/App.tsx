@@ -71,12 +71,35 @@ export default function App() {
 
   useEffect(() => { api<Catalogue>('/catalogue').then(c => { setCat(c); setS(c.defaults); }).catch(e => setError(String(e.message ?? e))); }, []);
   const upy = cat?.time.units_per_year ?? 120;
-  const set = (patch: Partial<Scenario>) => setS(old => old && { ...old, ...patch });
+  // merged over the defaults, so a scenario from an older server (without a newer field) still renders
+  const set = (patch: Partial<Scenario>) => setS(old => old && { ...cat?.defaults, ...old, ...patch });
 
   const run = runs.find(r => r.id === activeId);
   const compared = useMemo(() => runs.filter(r => r.id !== activeId && compareIds.includes(r.id)), [runs, activeId, compareIds]);
 
   // A new run becomes the active one; the run that was active is ticked for comparison (as the old "previous run").
+  // The 2008 comparison: the same crisis at a fixed 3 % policy rate (open loop) and with the policy rule (closed loop).
+  // Both runs go to the library; the rule is the active one and the fixed rate is ticked for comparison.
+  async function run2008() {
+    if (!s) return;
+    const base = { ...s, crisis: true };
+    const fixed: Scenario = { ...base, closed: false, rate_pct: 3, step_pct: 0, name: '2008 crisis, fixed rate 3 %' };
+    const rule: Scenario = { ...base, closed: true, name: '2008 crisis, policy rule' };
+    setBusy(true); setError('');
+    try {
+      const a = await api<Run>('/runs', fixed);
+      const b = await api<Run>('/runs', rule);
+      const ia = nextId.current++, ib = nextId.current++;
+      setRuns(old => {
+        let all = [...old, { ...a, id: ia, label: autoLabel(ia, a.scenario) }, { ...b, id: ib, label: autoLabel(ib, b.scenario) }];
+        while (all.length > MAX_RUNS) all = all.filter(x => x !== all.find(y => y.id !== ia && y.id !== ib));
+        return all;
+      });
+      setCompareIds([ia]); setActiveId(ib); setS(rule); setTab('sim'); setRightOpen(true);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+
   async function simulate(next = s) {
     if (!next) return;
     setBusy(true); setError('');
@@ -100,7 +123,9 @@ export default function App() {
 
   const markers = useMemo<Marker[]>(() => {
     const sc = run?.scenario; if (!sc) return [];
-    return sc.closed ? [{ x: sc.t_start / upy, label: ' rule fully on' }] : [{ x: sc.step_time / upy, label: ` rate step ${sc.step_pct >= 0 ? '+' : ''}${sc.step_pct}` }];
+    const out: Marker[] = sc.closed ? [{ x: sc.t_start / upy, label: ' rule fully on' }] : sc.step_pct !== 0 ? [{ x: sc.step_time / upy, label: ` rate step ${sc.step_pct >= 0 ? '+' : ''}${sc.step_pct}` }] : [];
+    if (sc.crisis) out.push({ x: sc.crisis_time / upy, label: ' 2008 crisis' });
+    return out;
   }, [run, upy]);
 
   if (!cat || !s) return <div className="startup">{error ? <p className="notice bad">{error}</p> : <p className="muted">Loading…</p>}</div>;
@@ -141,6 +166,13 @@ export default function App() {
           <Slider label="Neutral rate R*" value={s.r_star} min={-1} max={6} step={0.05} onChange={v => set({ r_star: v })} format={v => `${v.toFixed(2)} %`}/>
           <Slider label="Inflation target π*" value={s.target_pct} min={0} max={5} step={0.1} onChange={v => set({ target_pct: v })} format={v => `${v.toFixed(1)} %`}/>
           <Slider label="Integral and derivative start" value={s.t_start} min={0} max={600} step={12} onChange={v => set({ t_start: v })} format={v => `${(v / upy).toFixed(1)} yr`}/>
+          <label className="check"><input type="checkbox" checked={s.meetings} onChange={e => set({ meetings: e.target.checked })}/>Rate decisions at meetings</label>
+          {s.meetings && <>
+            <p className="muted note">At each meeting the rate moves toward the smoothed rule by the gap rounded to whole steps (no change when the gap is under half a step), at most the largest move; between meetings it stays put. The rate starts at the rule's rate at rest, rounded to the step. Frequency and robust analysis use the continuous rule.</p>
+            <Slider label="Meeting every" value={s.meeting_weeks} min={1} max={26} step={1} onChange={v => set({ meeting_weeks: v })} format={v => `${v.toFixed(0)} weeks (${(v / 52 * upy).toFixed(1)} units)`}/>
+            <Slider label="Step" value={s.meeting_step_bp} min={5} max={100} step={5} onChange={v => set({ meeting_step_bp: v })} format={v => `${v.toFixed(0)} bp`}/>
+            <Slider label="Largest move per meeting" value={s.meeting_max_steps} min={1} max={8} step={1} onChange={v => set({ meeting_max_steps: v })} format={v => `${v.toFixed(0)} × ${s.meeting_step_bp} = ${(v * s.meeting_step_bp).toFixed(0)} bp`}/>
+          </>}
         </> : <>
           <h2>Interest-rate path</h2>
           <p className="muted note">The policy rate is given: a base rate, then a step. The rule's output is still computed, so you can see what it would have asked for.</p>
@@ -148,6 +180,15 @@ export default function App() {
           <Slider label="Step size" value={s.step_pct} min={-3} max={3} step={0.05} onChange={v => set({ step_pct: v })} format={v => `${v >= 0 ? '+' : ''}${v.toFixed(2)} pt`}/>
           <Slider label="Step at" value={s.step_time} min={0} max={cat.time.t_stop} step={12} onChange={v => set({ step_time: v })} format={v => `${(v / upy).toFixed(1)} yr`}/>
         </>}
+        <h2>Financial crisis (2008)</h2>
+        <p className="muted note">Banks write off part of their net worth B_NW (losses on their assets). Leverage rises, so the wholesale spread rises and banks lend less: investment falls, and with it the capital stock, output and employment. Banks then rebuild their net worth from retained profit.</p>
+        <label className="check"><input type="checkbox" checked={s.crisis} onChange={e => set({ crisis: e.target.checked })}/>Crisis in this run</label>
+        {s.crisis && <>
+          <Slider label="Write-off of bank net worth" value={s.crisis_loss_pct} min={0} max={80} step={1} onChange={v => set({ crisis_loss_pct: v })} format={v => `${v.toFixed(0)} %`} hint="share of the start value NW0"/>
+          <Slider label="Crisis at" value={s.crisis_time} min={0} max={cat.time.t_stop} step={12} onChange={v => set({ crisis_time: v })} format={v => `${(v / upy).toFixed(1)} yr`}/>
+          <Slider label="Losses spread over" value={s.crisis_width} min={6} max={240} step={6} onChange={v => set({ crisis_width: v })} format={v => `${(v / upy * 12).toFixed(0)} months`}/>
+        </>}
+        <button className="ghost" onClick={() => void run2008()} disabled={busy} title="Two runs with this crisis: the policy rate fixed at 3 %, and the policy rule; shown together">{busy ? 'Simulating…' : 'Run the 2008 comparison: fixed 3 % vs policy rule'}</button>
         <label className="check"><input type="checkbox" checked={s.steady_start} onChange={e => set({ steady_start: e.target.checked })}/>Start in steady state</label>
         {!s.steady_start && <p className="notice warn">The netlist's own start: P jumps 0.13 → 0.27 and inflation spikes to ~26 000 % in the first months.</p>}
         <p className="muted note">Click a flow or an element on the map to plot it for the active run (the first run starts by itself).</p>
@@ -181,7 +222,7 @@ export default function App() {
           <p className="muted note locate-hint">Click a chart or a tile to see where that signal sits in the circuit.</p>
           <SimView cat={cat} run={run} compared={compared} markers={markers} extra={extra} setExtra={setExtra} onLocate={locateOnMap} located={locate?.key}/>
           <RunLibrary runs={runs} activeId={activeId} compareIds={compareIds}
-            setActive={id => { setActiveId(id); setCompareIds(c => c.filter(x => x !== id)); const r = runs.find(x => x.id === id); if (r) setS(r.scenario); }}
+            setActive={id => { setActiveId(id); setCompareIds(c => c.filter(x => x !== id)); const r = runs.find(x => x.id === id); if (r) setS({ ...cat.defaults, ...r.scenario }); }}
             toggleCompare={id => setCompareIds(c => c.includes(id) ? c.filter(x => x !== id) : [...c, id])}
             rename={(id, label) => setRuns(rs => rs.map(r => r.id === id ? { ...r, label } : r))}
             remove={id => { setRuns(rs => rs.filter(r => r.id !== id)); setCompareIds(c => c.filter(x => x !== id)); if (id === activeId) { const rest = runs.filter(r => r.id !== id); setActiveId(rest[rest.length - 1]?.id ?? 0); } }}/>

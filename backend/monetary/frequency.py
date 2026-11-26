@@ -76,7 +76,9 @@ def _plant_key(s: Scenario, t_op: float) -> Scenario:
 
 def plant_lines(s: Scenario, t_op: float) -> tuple[list[str], dict, dict, float]:
     """Steady-start netlist with R as external input V(n_rin); start values (ic_signals, override) of the moment
-    t_op (time units) and the rate level R there."""
+    t_op (time units) and the rate level R there. Always the continuous rule: rate decisions at meetings (a staircase)
+    cannot be linearised, so the analysis designs the rule they are taken from."""
+    s = s.model_copy(update={"meetings": False})
     lines = build(s.model_copy(update={"steady_start": True}))
     st = _steady(json.dumps(lines))
     if t_op <= 0:
