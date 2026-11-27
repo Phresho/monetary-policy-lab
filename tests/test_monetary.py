@@ -218,7 +218,7 @@ def test_flows_between_agents_run_the_right_way():
 
 
 def test_dashboard_holds_the_imported_variables_only():
-    """Signal-only sources outside the plant boxes and the loop blocks (controller, output, disturbance)."""
+    """Signal-only sources outside the plant boxes and the loop blocks (controller, output, economic shock)."""
     d = schematic.dashboard()
     refs = {x["ref"] for x in d}
     assert {"R_retail", "B_NW", "Capital_Stock", "Exchange_rate", "APP", "GDP_real"} <= refs
@@ -356,3 +356,60 @@ def test_rule_split_into_parts():
     total = np.array(r["r_star"]) + np.array(r["P"]) + np.array(r["I"]) + np.array(r["D"]) + np.array(r["elb"])
     assert np.allclose(total, r["rule"], atol=1e-6)
     assert np.allclose(r["P"], s.kp * np.array(r["e"]), atol=1e-4)
+
+
+def test_2008_crisis_write_off_cuts_investment_and_the_rule_cushions_it():
+    """The crisis writes off crisis_loss x NW0 of bank net worth at crisis_time (outside the idt, so the run is the
+    baseline before it). After it, leverage and the retail rate rise and investment falls; at a fixed 3 % rate the
+    capital stock ends lower and inflation swings more than with the policy rule, which cuts the rate."""
+    import numpy as np
+    from monetary.scenario import Scenario, build, run
+    assert not any(l.startswith("B§Crisis") for l in build(Scenario()))
+    lines = build(Scenario(crisis=True, crisis_loss_pct=40))
+    assert any(l.startswith("B§Crisis 0 0 I=") for l in lines)
+    assert any(l.startswith("B_NW ") and l.endswith("-crisis_loss*NW0*I(Crisis)") for l in lines)
+    fixed = dict(closed=False, rate_pct=3, step_pct=0)
+    base, hit, rule = run(Scenario(**fixed)), run(Scenario(**fixed, crisis=True)), run(Scenario(closed=True, crisis=True))
+    y = np.array(base["years"])
+    S = lambda r, k: np.array(r["series"][k]["values"])
+    before, after = y < 2.5, (y > 3.3) & (y < 6)
+    assert np.allclose(S(base, "I(Investment)")[before], S(hit, "I(Investment)")[before], rtol=1e-3)
+    assert S(hit, "I(B_NW)")[after].min() < 0.85 * S(base, "I(B_NW)")[after].min()
+    assert S(hit, "I(Leverage)")[after].max() > S(base, "I(Leverage)")[after].max() + 0.5
+    assert S(hit, "I(R_retail)")[after].max() > S(base, "I(R_retail)")[after].max() + 1.0
+    assert S(hit, "I(Investment)")[after].min() < 0.5 * S(base, "I(Investment)")[after].min()
+    assert S(hit, "I(Capital_Stock)")[-1] < 0.95 * S(base, "I(Capital_Stock)")[-1]
+    swing = lambda r: np.ptp(S(r, "I(CPI_filtered)")[after])
+    assert swing(rule) < swing(hit)
+    assert S(rule, "I(R)")[after].min() < 2.8   # the rule cuts the rate in the crisis
+
+
+def test_rate_decisions_at_meetings_are_steps_on_a_grid():
+    """Closed loop with meetings: the rate starts at the continuous rule's rate at rest rounded to 25 bp, stays on the
+    25 bp grid, changes only in the last time unit before a meeting (every 6 weeks = 13.85 units) and by at most the
+    largest move (3 steps by default, 1 when set so) per meeting; it follows the smoothed rule."""
+    import numpy as np
+    from monetary.scenario import Scenario, build, recent_traces, rest_rate, run
+    assert not any(l.startswith("B§Meet_") for l in build(Scenario(closed=True)))
+    assert not any(l.startswith("B§Meet_") for l in build(Scenario(closed=False, meetings=True)))   # open loop: no rule
+    s = Scenario(closed=True, meetings=True)
+    r0 = rest_rate(s)
+    assert abs(r0 / 0.0025 - round(r0 / 0.0025)) < 1e-9
+    run(s)
+    tr = recent_traces(s)
+    t, R = np.asarray(tr["time"]), np.asarray(tr["I(R)"])
+    assert R[0] == pytest.approx(r0)
+    assert np.allclose((R - r0) / 0.0025, np.round((R - r0) / 0.0025), atol=1e-6)
+    T = 6 / 52 * 120
+    moved = np.nonzero(np.abs(np.diff(R)) > 1e-6)[0]
+    assert len(moved) > 3
+    phase = t[moved + 1] % T
+    assert np.all((phase > T - 1.0 - 1e-6) | (phase < 1e-6))
+    meeting = np.floor(t[moved + 1] / T + 1e-9)
+    per = {m: R[moved[meeting == m][-1] + 1] - R[moved[meeting == m][0]] for m in set(meeting)}
+    assert all(abs(v) <= 3 * 0.0025 + 1e-9 for v in per.values())
+    assert any(l.startswith(".param T_meet=") and "n_meet=3 " in l for l in build(s))
+    assert any("n_meet=1 " in l for l in build(s.model_copy(update={"meeting_max_steps": 1})))
+    rule = np.asarray(tr["V(n_rate)"])
+    late = t > 600
+    assert np.abs(R[late] - rule[late]).max() < 0.0025 * 3

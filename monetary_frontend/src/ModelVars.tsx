@@ -1,6 +1,6 @@
 import { ConstantVar, Scenario } from './types';
 
-// Changeable model variables: the sources in the netlist with a fixed number (Simple ROI, R_for, APP, the fixed import
+// Changeable model variables: the tax rates (.param τ_C, τ_N, τ_Wh, τ_K) and the sources with a fixed number (Simple ROI, R_for, APP, the fixed import
 // and export flows). They are flat over a run; here they can be set per scenario (the next run uses them).
 export function ModelVars({ vars, draft, applied, set, onRun, busy }: {
   vars: ConstantVar[]; draft: Scenario; applied?: Scenario; set: (patch: Partial<Scenario>) => void; onRun: () => void; busy: boolean;
@@ -15,8 +15,9 @@ export function ModelVars({ vars, draft, applied, set, onRun, busy }: {
   const changed = vars.filter(c => Math.abs(valueOf(c, draft) - c.value) > 1e-12);
   const pending = vars.some(c => Math.abs(valueOf(c, draft) - valueOf(c, applied)) > 1e-12);
   const groups: [string, ConstantVar[]][] = [
-    ['Rates and returns', vars.filter(c => !c.flow && c.unit === '%')],
-    ['Policy instruments and stocks', vars.filter(c => !c.flow && c.unit !== '%')],
+    ['Tax rates', vars.filter(c => c.param)],
+    ['Rates and returns', vars.filter(c => !c.param && !c.flow && c.unit === '%')],
+    ['Policy instruments and stocks', vars.filter(c => !c.param && !c.flow && c.unit !== '%')],
     ['Fixed flows', vars.filter(c => c.flow)],
   ];
   const digits = (c: ConstantVar) => c.unit === '%' ? 2 : 3;
