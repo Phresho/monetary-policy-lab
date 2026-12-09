@@ -174,7 +174,7 @@ const within = (outer: string, inner: string) => { let v: string | undefined = i
 const inPlant = (id: string) => within(PLANT, id);
 interface DashVar { name: string; ref: string; group: string; expr: string; constant?: boolean; box: string | null; readers: { name: string; ref: string; sector: string | null }[] }
 type DashVals = { years: number[]; series: Record<string, number[]> };
-const T_END = 13.33;
+const T_DEFAULT = 13.33;   // years of a default run; a longer run (the 2006-2025 validation) sets its own end
 type Sel = { type: 'block' | 'port' | 'node' | 'el' | 'instr' | 'pid'; id: string; q?: 'e' | 'f' };
 const fmt = (v: number) => !isFinite(v) ? '–' : Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(3);
 
@@ -278,7 +278,9 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const [error, setError] = useState('');
   const [open, setOpen] = useState<string[]>([]);       // every opened block (several agents can be open)
   const [focus, setFocus] = useState<string>();          // the block toggled last: the camera and the breadcrumbs follow it
-  const [win, setWin] = useState<[number, number]>([0, 13.33]);   // time window (years) for the plots and the dashboard
+  const T_END = run ? +((run.scenario.t_stop ?? T_DEFAULT * 120) / 120).toFixed(2) : T_DEFAULT;
+  const [win, setWin] = useState<[number, number]>([0, T_DEFAULT]);   // time window (years) for the plots and the dashboard
+  useEffect(() => { setWin([0, T_END]); setTNow(v => Math.min(v, T_END)); }, [T_END]);
   const [wf, setWf] = useState<WireFlow>();       // currents along the wires of the active run
   const [tNow, setTNow] = useState(0);            // the moment shown by the dots and the time bar (years)
   const [playing, setPlaying] = useState(false);

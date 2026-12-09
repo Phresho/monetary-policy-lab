@@ -1,4 +1,4 @@
-"""Steady-state start for the monetary model (Model_Bank_20261207_loans_units).
+"""Steady-state start for the monetary model (Model_Bank_20261209_loans_units).
 
 The netlist starts from calibrated .ic values (capital, loan book, log wage and the inductor flows of investment,
 loans, consumption and labour) and integrator start values. The start is completed here:

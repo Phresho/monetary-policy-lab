@@ -16,7 +16,7 @@ from functools import lru_cache
 import numpy as np
 
 from . import netlist as nl, schematic
-from .scenario import T_STOP, UNITS_PER_YEAR, Scenario, recent_traces
+from .scenario import UNITS_PER_YEAR, Scenario, recent_traces
 
 STEP_YEARS = 0.1
 
@@ -96,7 +96,7 @@ def wire_currents(s: Scenario) -> dict:
     topo = topology()
     traces = recent_traces(s)
     low = {k.lower(): k for k in traces}
-    t = np.arange(0, T_STOP + 1e-9, STEP_YEARS * UNITS_PER_YEAR)
+    t = np.arange(0, s.t_stop + 1e-9, STEP_YEARS * UNITS_PER_YEAR)
     cur = {}
     def current(el):
         if el not in cur:

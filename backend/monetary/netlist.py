@@ -1,4 +1,4 @@
-"""Builds run netlists from the unchanged LTspice model (model/Model_Bank_20261207_loans_units.net).
+"""Builds run netlists from the unchanged LTspice model (model/Model_Bank_20261209_loans_units.net).
 
 The model file is never edited. Each option replaces exact, asserted lines, so a change in the source netlist
 fails loudly instead of silently altering the run (same approach as backend/housing/netlist.py).
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-MODEL = Path(__file__).resolve().parents[2] / "model" / "Model_Bank_20261207_loans_units.net"   # the cleaned-up drawing (more room for the web map)
+MODEL = Path(__file__).resolve().parents[2] / "model" / "Model_Bank_20261209_loans_units.net"   # the cleaned-up drawing (more room for the web map)
 # Start values of idt() that read a signal: in a steady-start run CPI_filtered starts at I(CPI) (set_steady_start); the
 # value is the start guess, steady.steady_start replaces it by the inflation the economy starts with.
 IC_SIGNALS = {"I(CPI)": 0.019}
@@ -20,8 +20,14 @@ PI_OLD = ("B_PI n_pi 0 V =max(-0.005,R_star+ Kp*(I(CPI_filtered)-I(Target_CPI))"
           "+limit(Kd*ddt(I(CPI_filtered)-I(Target_CPI))*(time>t_start), -0.02, 0.02))")
 
 
+# Display-only sources of the drawing that ngspice cannot run: the year-on-year GDP growth uses LTspice's delay(),
+# which ngspice's B sources do not have. The app computes the same quantity from the run (scenario.yoy).
+LTSPICE_ONLY = ("B§GDP_nom_YoY ", "B§GDP_real_YoY ")
+
+
 def read_model(path: Path = MODEL) -> list[str]:
-    return path.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
+    lines = path.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
+    return [l for l in lines if not l.startswith(LTSPICE_ONLY)]
 
 
 def write_netlist(lines: list[str], path: Path) -> None:

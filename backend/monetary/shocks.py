@@ -19,7 +19,7 @@ Units (my assumption, see the catalogue's note that the sizes must be calibrated
 quarterly rates or levels. A rate wedge of 1 sigma is sigma x 0.04 as an annual fraction (quarterly % -> annual), a
 level shock sigma x 0.01 (a fraction). Shocks without a sigma (foreign variables) are entered in % (or pp).
 
-The ports are those of Model_Bank_20261207_loans_units (the catalogue's table refers to the 3 Dec drawing). Shocks
+The ports are those of Model_Bank_20261209_loans_units (the catalogue's table refers to the 3 Dec drawing). Shocks
 6, 11, 13, 18, 22 and 23 have no port yet (CATALOGUE[...]["port"] is None): they need a transitory/permanent
 technology split, export prices, government consumption as a series source, trend-growth perception and split foreign
 rates.
@@ -247,3 +247,38 @@ def gfc_measures(t, run_series: dict, t0: float) -> dict:
     return {"gdp_2009": year_growth(t, run_series["I(GDP_real)"], t0, 1),
             "exports_2009": year_growth(t, run_series["I(Goods_Exported)"], t0, 1),
             "rate_cut": float(100 * (after - before))}
+
+
+def shape(windows: list, vintage: str = "wp2200", smooth: float = 5.0, t_stop: float = 1600.0, dt: float = 0.25) -> dict:
+    """The shock states x(t) of the windows without running the model: the same plateau innovation and RC (AR(1))
+    circuit as apply(), integrated exactly per step (x' = u - x/tau: x <- x e^(-dt/tau) + u tau (1 - e^(-dt/tau)), u at the
+    step's middle). iid shocks are the plateau itself. Returns {id: x on the grid t (model units)} and the
+    innovation rate u of each shock (model units per time unit)."""
+    import numpy as np
+    cat = {c["id"]: c for c in catalogue(vintage) if c["id"]}
+    t = np.arange(0.0, t_stop + 1e-9, dt)
+    tm = t + dt / 2
+
+    def plateau(tt, t_on, tw):
+        return 0.5 * (1 + np.tanh((tt - t_on) / smooth)) - 0.5 * (1 + np.tanh((tt - t_on - tw) / smooth))
+    states, rates = {}, {}
+    for w in windows:
+        sid = w["shock"] if isinstance(w, dict) else w.shock
+        if sid not in cat:
+            raise ValueError(f"unknown shock {sid}")
+    for sid in dict.fromkeys(w["shock"] if isinstance(w, dict) else w.shock for w in windows):
+        c = cat[sid]
+        ws = [w if isinstance(w, dict) else w.model_dump() for w in windows]
+        ws = [w for w in ws if w["shock"] == sid]
+        if c["kind"] == "iid":
+            x = sum(w["size"] * c["per_unit"] * plateau(t, w["start"], w["length"]) for w in ws)
+            u = np.zeros_like(t)
+        else:
+            u_mid = sum(w["size"] * c["per_unit"] / w["length"] * plateau(tm, w["start"], w["length"]) for w in ws)
+            a = math.exp(-dt / c["tau"])
+            x = np.zeros_like(t)
+            for k in range(1, len(t)):
+                x[k] = x[k - 1] * a + u_mid[k - 1] * c["tau"] * (1 - a)
+            u = sum(w["size"] * c["per_unit"] / w["length"] * plateau(t, w["start"], w["length"]) for w in ws)
+        states[sid], rates[sid] = np.asarray(x, float), np.asarray(u, float)
+    return {"t": t, "states": states, "rates": rates}

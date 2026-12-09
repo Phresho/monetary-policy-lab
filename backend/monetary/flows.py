@@ -15,7 +15,7 @@ from functools import lru_cache
 import numpy as np
 
 from . import netlist as nl, schematic
-from .scenario import T_STOP, UNITS_PER_YEAR, Scenario, recent_traces
+from .scenario import UNITS_PER_YEAR, Scenario, recent_traces
 
 OUTSIDE = "Outside the boxes"   # elements drawn outside every sector box (accounts, helper signals)
 STEP_YEARS = 0.25
@@ -46,7 +46,7 @@ def sector_flows(s: Scenario) -> dict:
     shared, sector, ref = topology()
     traces = recent_traces(s)
     low = {k.lower(): k for k in traces}
-    t = np.arange(0, T_STOP + 1e-9, STEP_YEARS * UNITS_PER_YEAR)
+    t = np.arange(0, s.t_stop + 1e-9, STEP_YEARS * UNITS_PER_YEAR)
     nodes = []
     for node, members in sorted(shared.items()):
         push: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(len(t)))

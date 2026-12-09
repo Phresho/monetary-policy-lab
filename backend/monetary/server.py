@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import ngspice as ng
-from .scenario import CONSTANTS, DEFAULTS, PHI_TARGET, SERIES, T_STOP, UNITS_PER_YEAR, Scenario, run
+from .scenario import CONSTANTS, DEFAULTS, PHI_TARGET, SERIES, T_MAX, T_STOP, UNITS_PER_YEAR, Scenario, ShockWindow, run
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "monetary_frontend" / "dist"
@@ -56,6 +56,13 @@ class RobustRequest(BaseModel):
     free: Literal["ki_kd", "all"] = "ki_kd"
 
 
+class ShapeRequest(BaseModel):
+    shocks: list[ShockWindow] = Field(default_factory=list, max_length=40)
+    shock_vintage: Literal["wp2200", "v1.5"] = "wp2200"
+    shock_smooth: float = Field(5.0, ge=1, le=30)
+    t_stop: float = Field(T_STOP, ge=240, le=T_MAX)
+
+
 class TraceRequest(BaseModel):
     scenario: Scenario
     element: str = Field(max_length=80)
@@ -84,9 +91,50 @@ def create_app() -> FastAPI:
     def shocks_catalogue(vintage: Literal["wp2200", "v1.5"] = "wp2200", t0: float = 480.0):
         """The NAWM-II shock catalogue (persistence, size, port), the 2008/09 scenario and its data targets."""
         from . import shocks as sh
-        if not 0 <= t0 <= T_STOP:
+        if not 0 <= t0 <= T_MAX:
             raise HTTPException(422, "t0 outside the run")
         return {"catalogue": sh.catalogue(vintage), "gfc2008": sh.gfc2008(t0), "gfc_t0": sh.GFC_T0, "targets": sh.TARGETS}
+
+    @app.post("/api/shocks/shape")
+    def shocks_shape(request: ShapeRequest):
+        """The shock states x(t) of the windows (the RC circuits alone, no model run): the shape of each shock."""
+        from . import shocks as sh
+        try:
+            r = sh.shape(request.shocks, request.shock_vintage, request.shock_smooth, request.t_stop)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        cat = {c["id"]: c for c in sh.catalogue(request.shock_vintage) if c["id"]}
+        k = slice(None, None, 4)   # every time unit (dt = 0.25)
+        return {"years": (r["t"][k] / UNITS_PER_YEAR).round(5).tolist(),
+                "shocks": [{"id": sid, "name": cat[sid]["name"], "kind": cat[sid]["kind"], "tau": cat[sid]["tau"],
+                            "values": [round(float(v) * 100, 6) for v in x[k]]} for sid, x in r["states"].items()]}
+
+    @app.get("/api/validation")
+    def validation_info():
+        """Euro-area data 2006-2025, the run-in, the 2006-2025 shock preset and the episodes."""
+        from . import validation as va
+        return {"data": va.data(), "run_in": va.RUN_IN, "t_stop": va.T_STOP, "years": va.YEARS,
+                "preset": va.preset(), "presets": {k: va.preset(k) for k in va.PRESETS}, "episodes": [{"from": a, "to": b, "name": n} for a, b, n in va.EPISODES],
+                "indicators": [{"key": k, "label": l, "data": d} for k, l, d in va.INDICATORS]}
+
+    @app.post("/api/validation/compare")
+    def validation_compare(scenario: Scenario):
+        """The scenario's run (2006 = t RUN_IN) against the data: quarterly model values, scores and the gaps per episode."""
+        from . import validation as va
+        from .scenario import recent_traces
+        if scenario.t_stop < va.T_STOP:
+            raise HTTPException(422, f"validation needs a run to t = {va.T_STOP:g} (2025)")
+        with SLOTS:
+            try:
+                tr = recent_traces(scenario)
+            except (RuntimeError, ValueError, OSError) as error:
+                raise HTTPException(422, f"Simulation failed: {error}") from error
+        t = np.asarray(tr["time"], float)
+        grid = np.arange(0.0, scenario.t_stop + 1e-9, 1.0)
+        g = lambda k: np.interp(grid, t, tr[k])
+        mq = va.model_quarterly(grid, g("I(P)"), g("I(GDP_real)"), 100 * g("I(R)"))
+        clean = lambda a: [None if not np.isfinite(v) else round(float(v), 4) for v in a]
+        return {"model": {k: clean(v) for k, v in mq.items()}, "scores": va.scores(mq), "episodes": va.episode_scores(mq)}
 
     @app.get("/api/model/map")
     def model_map():

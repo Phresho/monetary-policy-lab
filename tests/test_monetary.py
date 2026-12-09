@@ -153,7 +153,8 @@ def test_drawn_schematic_has_exactly_the_netlist_connectivity():
     """Every netlist node is exactly one connected net of the drawing and no drawn net joins two nodes. This checks
     the pin positions, rotations and mirroring (M270), and the one diagonal wire ((416, 6304) -> (400, 1280))."""
     d = schematic.parse(); net = schematic.nets(d)
-    lines = [l for l in nl.read_model() if l and not l.startswith((".", "*")) and l[0] not in "Kk"]
+    raw = nl.MODEL.read_text(encoding="utf-8").splitlines()   # the drawing's netlist, display-only sources included
+    lines = [l for l in raw if l and not l.startswith((".", "*")) and l[0] not in "Kk"]
     nodes = {l.split()[0]: l.split()[1:3] for l in lines}
     assert {s["name"] for s in d["symbols"]} == set(nodes)
     node_to_net, net_to_node = defaultdict(set), defaultdict(set)
@@ -484,3 +485,57 @@ def test_gfc_preset_hits_the_export_target_and_the_rule_cuts():
     assert m["exports_2009"] == pytest.approx(-12.0, abs=0.3)
     assert m["gdp_2009"] < mb["gdp_2009"] - 0.3
     assert m["rate_cut"] < mb["rate_cut"] - 50
+
+
+# ---------------------------------------------------------------- 9 Dec 2026 model, shock shapes, validation 2006-2025
+def test_ltspice_only_yoy_sources_are_left_out_of_the_run():
+    """The drawing's YoY GDP sources use LTspice's delay(), which ngspice does not have; the run netlist leaves them out."""
+    raw = nl.MODEL.read_text(encoding="utf-8")
+    assert "B§GDP_real_YoY" in raw and "delay(" in raw
+    assert not any("delay(" in l for l in nl.read_model())
+
+
+def test_yoy_is_growth_over_one_year():
+    from monetary import validation as va
+    t = np.arange(0.0, 600.0, 1.0)
+    g = va.yoy(t, np.exp(0.03 * t / 120))
+    assert np.isnan(g[:120]).all() and np.allclose(g[120:], np.exp(0.03) - 1)
+
+
+def test_validation_data_cover_2006_2025():
+    from monetary import validation as va
+    d = va.data()
+    assert len(d["quarters"]) == 80 and d["quarters"][0] == "2006Q1" and d["quarters"][-1] == "2025Q4"
+    s = {k: np.array(v["values"]) for k, v in d["series"].items()}
+    assert s["gdp"].min() < -10 and s["hicp"].max() > 9.5 and s["euribor"].min() < 0   # 2020Q2, 2022Q4, 2021
+    assert va.t_of(2006.0) == va.RUN_IN and va.T_STOP == va.RUN_IN + 2400
+
+
+def test_shock_shape_is_the_simulated_shock_state():
+    """shocks.shape (the RC states without a model run, for the Shocks tab) equals the state the run simulates."""
+    from monetary import shocks as sh
+    from monetary.scenario import Scenario, ShockWindow, run
+    ws = [ShockWindow(shock="rp", size=2.0, start=300, length=60), ShockWindow(shock="rp", size=-1.0, start=600, length=30),
+          ShockWindow(shock="mpr", size=1.0, start=400, length=45)]
+    r = run(Scenario(closed=True, shocks=ws))
+    t = np.array(r["years"]) * 120
+    shp = sh.shape(ws, t_stop=1600)
+    for sid in ("rp", "mpr"):
+        sim = np.array(r["series"][f"V(n_sh_{sid})"]["values"])
+        mine = np.interp(t, shp["t"], shp["states"][sid])
+        assert np.abs(sim - mine).max() < 0.01 * np.abs(sim).max()
+
+
+def test_data_rate_follows_euribor_after_the_run_in():
+    from monetary import validation as va
+    from monetary.scenario import Scenario, run
+    r = run(Scenario(closed=True, t_stop=va.T_STOP, rate_source="data"))
+    t = np.array(r["years"]) * 120
+    R = np.array(r["series"]["I(R)"]["values"])
+    q = va.quarterly(t, R)
+    eur = np.array(va.data()["series"]["euribor"]["values"])
+    assert np.abs(q[1:] - eur[1:]).max() < 0.15     # 2006Q1 holds the hand-over from the rule
+    assert len(r["series"]["yoy(P)"]["values"]) == len(t)
+    with pytest.raises(ValueError):
+        from monetary.scenario import build
+        build(Scenario(closed=False, rate_source="data"))

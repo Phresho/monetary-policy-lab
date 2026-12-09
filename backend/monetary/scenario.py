@@ -12,8 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import netlist as nl, ngspice as ng, shocks as sh, steady
 
 UNITS_PER_YEAR = 120.0   # 120 time units = 1 year (30 = one NAWM-II quarter); money 1 = EUR 100 bn, P_d(0) = 1 (model notes, 7 Dec 2026)
-T_STOP = 1600.0
-POINTS = 1601            # output grid: one point per time unit
+T_STOP = 1600.0          # default run length (13.3 years); a scenario can run longer (t_stop, up to 30 years)
+T_MAX = 3600.0
+POINTS = 1601            # output grid of a default run: one point per time unit
 
 _P = ng.parse_params(nl.read_model())
 DEFAULTS = {"kp": _P["kp"], "ki": _P["ki"], "kd": _P["kd"], "r_star": _P["r_star"], "t_start": _P["t_start"]}
@@ -40,6 +41,9 @@ PARAM_INFO = {
     "tau_K": ("Capital income tax rate τ_K", "Tax on the households' capital income: τ_K × R_Capital_Income.", "%", 100, (0.0, 60.0)),
     "tau_Wf": ("Employer social contributions τ_Wf", "Paid by firms on the wage bill (Social_contributions); it also lowers the labour demand B_mpl.", "%", 100, (0.0, 50.0)),
     "theta_T": ("Transfers share θ_T", "Share of taxes and social contributions paid back to households as transfers (B§Transfers).", "%", 100, (0.0, 100.0)),
+    "sig_C": ("Consumption rate sensitivity σ_C", "C_star = C_tgt × trend × (1 − σ_C (R_Savings − Rs_ss)): how far planned consumption spending moves per point of the savings rate. With prices set by spending over goods, this is also how hard the price level reacts to a rate change.", "", 1, (0.0, 5.0)),
+    "k_C": ("Consumption adjustment k_C", "Consumption_decision = k_C (L_cons − C_star): how fast consumption spending follows its plan (k_C ≥ 10 was unstable).", "", 1, (0.01, 2.0)),
+    "tau_W": ("Wage adjustment time τ_W", "Time constant of the nominal wage toward its target W_target (time units; 120 = 1 year).", "time units", 1, (30.0, 1200.0)),
     "X_g": ("Trade volume X_g", "Goods exported and goods imported per time unit (both read X_g; 16 % of GDP at the start).", "goods/time unit", 1, (0.0, 0.5)),
 }
 _CONST_RE = re.compile(r"^B§(\w+)\s+(\S+)\s+(\S+)\s+I\s*=\s*([-+]?[0-9.]+(?:[eE][-+]?\d+)?)\s*$")
@@ -72,8 +76,8 @@ class ShockWindow(BaseModel):
     pp for the foreign shocks), spread over `length` time units from `start`. A negative size reverses the shock."""
     model_config = ConfigDict(extra="ignore")
     shock: str = Field(max_length=10)
-    size: float = Field(ge=-50, le=50)
-    start: float = Field(ge=0, le=1600)
+    size: float = Field(ge=-200, le=200)   # % for oil and foreign prices (oil doubled in 2021-22)
+    start: float = Field(ge=0, le=T_MAX)
     length: float = Field(30.0, ge=1, le=1200)
 
     @field_validator("shock")
@@ -89,6 +93,7 @@ class Scenario(BaseModel):
     name: str = Field("New scenario", max_length=80)
     closed: bool = False                    # False: the exogenous rate path below; True: the policy rule sets the rate
     steady_start: bool = True               # False: the netlist's own start (.ic lines and start-up guards)
+    t_stop: float = Field(T_STOP, ge=240, le=T_MAX)   # run length, time units (120 = 1 year)
     # Policy rule B_PI (closed loop)
     kp: float = Field(DEFAULTS["kp"], ge=0, le=5)
     ki: float = Field(START_KI, ge=0, le=5)
@@ -101,7 +106,7 @@ class Scenario(BaseModel):
     # Exogenous rate path (open loop): base rate, then a step
     rate_pct: float = Field(nl.R_PRE * 100, ge=-1, le=10)
     step_pct: float = Field(-0.5, ge=-5, le=5)
-    step_time: float = Field(400.0, ge=0, le=1600)
+    step_time: float = Field(400.0, ge=0, le=T_MAX)
     # Rate decisions at meetings (closed loop): the policy rate moves only at a meeting, every meeting_weeks, and then by
     # a whole number of steps of meeting_step_bp toward the smoothed rule V(n_rate): the gap rounded to steps (no move
     # when it is under half a step), at most meeting_max_steps (25 bp x 3 = 75 bp, as the ECB's largest moves in 2022).
@@ -116,7 +121,7 @@ class Scenario(BaseModel):
     # falls (Phi_target / Leverage)^n_lev: fewer loans, less investment, a smaller capital stock and less output.
     crisis: bool = False
     crisis_loss_pct: float = Field(40.0, ge=0, le=80)
-    crisis_time: float = Field(400.0, ge=0, le=1600)
+    crisis_time: float = Field(400.0, ge=0, le=T_MAX)
     crisis_width: float = Field(30.0, ge=1, le=240)
     # Changeable model variables {ref: value in model units}; missing ones keep the netlist's value
     constants: dict[str, float] = Field(default_factory=dict)
@@ -124,6 +129,9 @@ class Scenario(BaseModel):
     shocks: list[ShockWindow] = Field(default_factory=list, max_length=40)
     shock_vintage: Literal["wp2200", "v1.5"] = "wp2200"
     shock_smooth: float = Field(5.0, ge=1, le=30)    # w of the tanh edges, time units
+    # Validation (validation.py): "data" makes the rate follow the 3-month Euribor from 2006Q1 (t = validation.RUN_IN) on,
+    # after the rule in the run-in; needs the closed loop. "rule": the rule (or the open-loop path) as above.
+    rate_source: Literal["rule", "data"] = "rule"
 
     @field_validator("constants")
     @classmethod
@@ -222,8 +230,28 @@ def build(s: Scenario) -> list[str]:
             nl.set_param(lines, ref, value)
         else:
             nl.set_constant(lines, ref, value)
+    if s.rate_source == "data":
+        if not s.closed or s.meetings:
+            raise ValueError("rate_source 'data' needs the closed loop without meetings")
+        from . import validation
+        validation.set_data_rate(lines)
     sh.apply(lines, s.shocks, s.shock_vintage, s.shock_smooth)   # last: the ports read the final lines (B§R, R_for)
+    if s.t_stop != T_STOP:
+        set_tstop(lines, s.t_stop)
     return lines
+
+
+def set_tstop(lines: list[str], t_stop: float) -> None:
+    """The run length: tstop of the netlist's '.tran 0 1600 0 20ms startup'."""
+    i = nl._index(lines, ".tran ")
+    parts = lines[i].split()
+    parts[2] = f"{t_stop:g}"
+    lines[i] = " ".join(parts)
+
+
+def grid(s: Scenario) -> np.ndarray:
+    """The output grid of a run: one point per time unit."""
+    return np.linspace(0, s.t_stop, int(round(s.t_stop)) + 1)
 
 
 # key: (trace, label, unit, scale)
@@ -278,7 +306,7 @@ def dashboard_values(s: Scenario) -> dict:
     from .schematic import dashboard
     traces = recent_traces(s)
     low = {k.lower(): k for k in traces}
-    t = np.arange(0, T_STOP + 1e-9, 4.0)
+    t = np.arange(0, s.t_stop + 1e-9, 4.0)
     series = {}
     for d in dashboard():
         k = low.get(f"i({d['ref'].lower()})")
@@ -294,7 +322,7 @@ def controller_parts(s: Scenario) -> dict:
     netlist (netlist.PI_SPLIT), so these are the simulated values, not a reconstruction."""
     traces = recent_traces(s)
     low = {k.lower(): k for k in traces}
-    t = np.linspace(0, T_STOP, POINTS)
+    t = grid(s)
 
     def get(name: str) -> np.ndarray:
         return np.interp(t, traces["time"], traces[low[name.lower()]]) * 100
@@ -315,7 +343,7 @@ def element_trace(s: Scenario, element: str) -> dict:
     hit = next((k for k in traces if k.lower() == want), None)
     if hit is None:
         raise KeyError(f"no trace for {element}")
-    t = np.linspace(0, T_STOP, POINTS)
+    t = grid(s)
     y = np.interp(t, traces["time"], traces[hit])
     return {"element": element, "trace": hit, "years": (t / UNITS_PER_YEAR).round(5).tolist(), "values": [round(float(v), 8) for v in y]}
 
@@ -331,11 +359,15 @@ def run(s: Scenario) -> dict:
     _RECENT[s.model_copy(update={"name": ""}).model_dump_json()] = {k: v for k, v in traces.items() if k == "time" or k.startswith(("I(", "V("))}
     while len(_RECENT) > 6:
         _RECENT.pop(next(iter(_RECENT)))
-    t = np.linspace(0, T_STOP, POINTS)
+    t = grid(s)
     series = {}
     for key, label, unit, scale in SERIES:
         y = np.interp(t, traces["time"], traces[key]) * scale
         series[key] = {"label": label, "unit": unit, "values": [round(float(v), 6) for v in y]}
+    from .validation import yoy   # year on year, as the data (the drawing's B§GDP_real_YoY needs LTspice's delay())
+    for key, label in (("I(P)", "Inflation, year on year (price level P)"), ("I(GDP_real)", "Real GDP growth, year on year")):
+        y = 100 * yoy(t, np.interp(t, traces["time"], traces[key]))
+        series[f"yoy({key[2:-1]})"] = {"label": label, "unit": "%", "values": [None if not np.isfinite(v) else round(float(v), 6) for v in y]}
     for sid in dict.fromkeys(w.shock for w in s.shocks):   # each shock's state x, in model units
         c = sh.SHOCKS[sid]
         y = np.interp(t, traces["time"], traces[f"V({c['node']})"])
