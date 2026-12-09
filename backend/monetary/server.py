@@ -80,6 +80,14 @@ def create_app() -> FastAPI:
             except (RuntimeError, ValueError, OSError) as error:
                 raise HTTPException(422, f"Simulation failed: {error}") from error
 
+    @app.get("/api/shocks")
+    def shocks_catalogue(vintage: Literal["wp2200", "v1.5"] = "wp2200", t0: float = 480.0):
+        """The NAWM-II shock catalogue (persistence, size, port), the 2008/09 scenario and its data targets."""
+        from . import shocks as sh
+        if not 0 <= t0 <= T_STOP:
+            raise HTTPException(422, "t0 outside the run")
+        return {"catalogue": sh.catalogue(vintage), "gfc2008": sh.gfc2008(t0), "gfc_t0": sh.GFC_T0, "targets": sh.TARGETS}
+
     @app.get("/api/model/map")
     def model_map():
         from . import schematic

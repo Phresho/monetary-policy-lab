@@ -59,7 +59,7 @@ def _inject(lines: list[str], element: str) -> list[str]:
 
 def _ac(lines: list[str], ic: dict, override: dict, r0: float, excite: str) -> tuple[np.ndarray, dict, dict]:
     """AC run with either R (excite='rate') or the injection (excite='inj') as the unit source; every vector."""
-    text, names, _ = ng.translate(lines, ic, override)
+    text, names = fq.frozen_text(lines, ic, override, [f"Vrin n_rin 0 DC {r0:.12g}", "R_rin n_rin 0 1e12", f"Vtfinj {INJ} 0 DC 0", f"R_tfinj {INJ} 0 1e12"])
     out = []
     for l in text.splitlines():
         if l.startswith(".ic "):

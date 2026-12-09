@@ -17,14 +17,17 @@ def test_default_build_is_the_netlist():
 def test_closed_loop_changes_only_the_rate_source():
     base, closed = nl.read_model(), nl.build(nl.Policy(closed=True))
     diff = [(a, b) for a, b in zip(base, closed) if a != b]
-    assert diff == [(nl.R_OPEN, "B§R 0 0 I =if(time<t_start, 0.02, V(n_rate))")]
+    assert diff == [(nl.R_OPEN, "B§R 0 0 I =if(time<t_start, 0.039, V(n_rate))")]
 
 
 def test_params_are_evaluated_like_ltspice():
     p = ng.parse_params(nl.read_model())
     assert p["a_n"] == pytest.approx((1 - 0.865 ** 28) / (28 * (1 - 0.865)))
-    assert p["nw0"] == pytest.approx((12.3 + 0.25 * 12.6) / 6)
-    assert p["k0"] == 33.6 and p["y_ss"] == pytest.approx(0.133)
+    assert p["nw0"] == pytest.approx((p["b_l0"] + p["omega_l"] * 0.25 * p["b_lt0"]) / p["phi_target"])
+    assert p["b_lt0"] == pytest.approx(0.9 * 108.5) and p["y_ss"] == pytest.approx(1.360382938)
+    c_k = p["r_ret0"] + 120 * p["delta_k"]
+    assert p["k0"] == pytest.approx((-c_k + np.sqrt(c_k ** 2 + 4 * p["r_tot"] * p["delta_k"] * 120 * p["alpha_prod"] * p["y_ss"]))
+                                    / (2 * p["r_tot"] * p["delta_k"]))
 
 
 @pytest.fixture(scope="module")
@@ -40,15 +43,15 @@ def test_steady_state_integrators_at_rest(open_steady):
 
 
 def test_steady_start_has_no_jumps(open_steady):
-    """From the steady start nothing jumps: over the first 5 time units every key signal moves < 1 %, and
-    CPI_filtered changes < 0.1 point per 0.1 time unit (the netlist's own start: P 0.13 -> 0.27, CPI up to 260).
-    CPI_filtered does drift (7.7 % -> 6.9 % over 5 units): that is the economy's inflation, not a start-up jump."""
+    """From the steady start nothing jumps: over the first 5 time units every key signal moves < 1 % (investment < 2 %:
+    the 7 Dec 2026 model starts its first-year rise at once, 0.278 -> 0.37 in a year, also from its own start), and
+    CPI_filtered changes < 0.1 point per 0.1 time unit (the netlist itself starts CPI_filtered at 0)."""
     lines, s = open_steady
     short = [".tran 0 5 0 20ms" if l.startswith(".tran") else l for l in lines]
     r = ng.run_lines(short, s.ic_signals, s.override)
-    for k in ["I(P)", "I(GDP_real)", "I(L_cons)", "I(Investment)", "I(R_retail)", "I(B_NW)", "I(Exchange_rate)", "V(n_wage)"]:
+    for k in ["I(P)", "I(GDP_real)", "I(L_cons)", "I(Investment)", "I(R_retail)", "I(B_NW)", "I(Exchange_rate)", "I(W_nom)"]:
         v = r[k]
-        assert np.abs(v / v[0] - 1).max() < 0.01, k
+        assert np.abs(v / v[0] - 1).max() < (0.02 if k == "I(Investment)" else 0.01), k
     # At the operating point P has zero slope, so measured inflation (120*ddt ln P) starts at 0 and reaches the
     # economy's rate in ~0.5 units: CPI_filtered dips 0.18 points in the first 0.1 unit, then moves < 0.08 per 0.1.
     grid = np.arange(0, 5.0001, 0.1)
@@ -67,19 +70,19 @@ def test_steady_asc_matches_the_steady_netlist(tmp_path):
     text = out.read_text(encoding="utf-8")
     for value in s.override.values():
         assert f"{value:.10g}" in text
-    assert "!.ic" not in text
+    assert "!.ic" in text   # since the 7 Dec 2026 model the .ic lines are the calibrated start (steady.py)
 
 
 def test_duplicate_parameter_is_rejected_like_ltspice():
-    """SPICE names ignore case: tau_d would redefine the tax rate tau_D (LTspice: 'already defined elsewhere')."""
+    """SPICE names ignore case: TAU_N would redefine the tax rate tau_N (LTspice: 'already defined elsewhere')."""
     with pytest.raises(ValueError, match="defined twice"):
-        ng.parse_params(nl.read_model() + [".param tau_d=1"])
+        ng.parse_params(nl.read_model() + [".param TAU_N=1"])
 
 
 def test_filtered_derivative_adds_one_state():
     lines = nl.build(nl.Policy(closed=True, derivative="filtered", tau_d=2.0))
     assert nl.PI_D_LINE in lines and ".param tau_Dfilt=2" in lines
-    assert ng.parse_params(lines)["tau_d"] == 0.0  # the tax rate is untouched
+    assert ng.parse_params(lines)["tau_dfilt"] == 2.0 and ng.parse_params(lines)["tau_n"] == 0.122  # tax rates untouched
 
 
 # ---------------------------------------------------------------- frequency analysis
@@ -112,11 +115,11 @@ def test_ac_response_matches_a_sine_in_the_simulation():
 
 
 def test_netlist_gains_are_unstable_and_tuned_gains_are_not():
-    """Matches the simulation: the netlist gains oscillate (inflation std 3.7 points), Kp = Ki = 0.02, Kd = 0 holds
-    inflation within 0.01 point of target."""
+    """The netlist's Ki 0.44 makes the loop unstable; Kp 0.3, Ki 0.017, Kd 1 is the best cell of a Kp x Ki x Kd grid
+    (7 Dec 2026 model: phase margin 35 degrees, Ms 1.85)."""
     bad = fr.analyze(Scenario(closed=True, ki=DEFAULTS["ki"]), 0)
-    assert bad["verdict"] == "unstable" and bad["margins"]["pm"]["pm_deg"] < 0
-    good = fr.analyze(Scenario(closed=True, kp=0.02, ki=0.02, kd=0), 0)
+    assert bad["verdict"] == "unstable"
+    good = fr.analyze(Scenario(closed=True, kp=0.3, ki=0.017, kd=1.0), 0)
     assert good["verdict"] in ("stable", "drift") and good["margins"]["pm"]["pm_deg"] > 20
     for a in (bad, good):
         assert a["fit"]["rel_rms_pct"] < 1
@@ -185,8 +188,8 @@ def test_sector_flows_balance_at_every_shared_node():
         total = np.sum([v for v in n["push"].values()], axis=0)
         scale = max(np.abs(v).max() for v in n["push"].values())
         assert np.abs(total).max() <= 1e-3 * max(scale, 1e-6), n["node"]
-    goods = next(n for n in f["nodes"] if n["node"] == "Goods")
-    assert goods["push"]["Domestic goods producers"][20] > 0 > goods["push"]["NFC"][20]  # producers deliver goods
+    goods = next(n for n in f["nodes"] if n["node"] == "n_goods")
+    assert goods["push"]["Intermediate goods producer"][20] > 0 > goods["push"]["Households"][20]  # supply in, demand out
 
 
 def test_sweep_matches_the_full_analysis():
@@ -205,13 +208,15 @@ def test_flows_between_agents_run_the_right_way():
     """The block map's flows: hubs and directions from the netlist at the steady state."""
     flows = {(f["ref"], f["from"], f["to"]) for f in schematic.agent_flows()}
     for expected in [
-        ("Savings", "Households", "Wholesale banks"),                       # deposits
+        ("Deposit", "Households", "Wholesale banks"),                        # deposits
         ("Whole_sale_loan", "Wholesale banks", "Retail banks"),
-        ("Retail_loan", "Retail banks", "Domestic goods producers"),         # loans to firms
+        ("Retail_loan", "Retail banks", "Capital producers"),                # loans finance investment
+        ("Loan_repayment", "Households", "Wholesale banks"),
         ("Tax_Expense", "Households", "Fiscal Authority"),
-        ("Government_Spending", "Fiscal Authority", "Domestic goods producers"),   # market node N002: the firms take
-        ("Domestic_Demand", "NFC", "Households"),                            # goods market N001: the firms deliver
-        ("Imported_supply", "Foreign Sector", "NFC"),
+        ("Transfers", "Fiscal Authority", "Households"),
+        ("Government_Spending", "Fiscal Authority", "Domestic goods producers"),   # revenue node: the firms take
+        ("Labour_Service", "Domestic goods producers", "Households"),
+        ("Imported_supply", "Foreign Sector", "Intermediate goods producer"),
     ]:
         assert expected in flows, expected
     assert all(f["from"] != f["to"] for f in schematic.agent_flows())
@@ -228,10 +233,11 @@ def test_dashboard_holds_the_imported_variables_only():
 
 
 def test_app_starts_with_a_stable_rule():
-    """Ki 0.04 instead of the netlist's 0.44 (Kp 0.06, Kd 1.5 kept): the closed loop is stable with margin."""
+    """Ki 0.02 instead of the netlist's 0.44 (Kp 0.06, Kd 1.5 kept): the closed loop is stable, with a modest margin
+    in the 7 Dec 2026 model (phase margin about 25 degrees, Ms about 2.6)."""
     a = fr.analyze(Scenario(closed=True), 0)
-    assert DEFAULTS["ki"] == pytest.approx(0.44) and Scenario().ki == pytest.approx(0.04)
-    assert a["verdict"] in ("stable", "drift") and a["margins"]["pm"]["pm_deg"] > 40 and a["margins"]["ms"] < 2
+    assert DEFAULTS["ki"] == pytest.approx(0.44) and Scenario().ki == pytest.approx(0.02)
+    assert a["verdict"] in ("stable", "drift") and a["margins"]["pm"]["pm_deg"] > 20 and a["margins"]["ms"] < 3
 
 
 def test_steady_closed_asc_with_a_new_ki(tmp_path):
@@ -285,7 +291,9 @@ def test_transfer_from_the_rate_is_the_plant_and_closes_with_the_loop():
     c = tf.transfer(s, "B§R", "B§CPI_filtered", closed=True)
     L = -P * fr.controller(s, p["w"]) * fr.smoothing(p["w"])
     assert np.allclose(c["mag_db"], 20 * np.log10(np.abs(P / (1 + L))), atol=1e-3)
-    assert tf.transfer(s, "B§Target_CPI", "B§CPI_filtered", closed=True)["dc_gain"] == pytest.approx(1.0, abs=0.01)
+    # integral action: gain toward 1 at the slowest frequency (0.87 at 1e-4 rad per time unit with Ki 0.02: the plant's
+    # slow growth mode, +0.05 per year, sits near that frequency)
+    assert tf.transfer(s, "B§Target_CPI", "B§CPI_filtered", closed=True)["dc_gain"] == pytest.approx(1.0, abs=0.15)
 
 
 def test_transfer_with_zero_gains_is_the_open_loop_and_controller_parts_are_refused():
@@ -323,17 +331,17 @@ def test_steady_start_with_a_larger_kp():
 
 
 def test_changeable_model_variables():
-    """Fixed-number sources (Simple ROI, R_for, APP, fixed trade flows) are found in the netlist and can be set per
-    scenario; the netlist's own value is dropped from the scenario, an unknown name or an out-of-range value is refused,
-    and a changed return on capital changes the run."""
+    """Fixed-number sources (R_for, APP) and the listed .param values (tax rates, transfers share, trade volume) can be
+    set per scenario; the netlist's own value is dropped from the scenario, an unknown name or an out-of-range value is
+    refused, and a changed foreign rate changes the run."""
     import pytest
     from pydantic import ValidationError
     from monetary.scenario import CONSTANTS, Scenario, build, run
-    assert {"Simple_ROI", "R_for", "APP", "Goods_Imported", "Goods_Exported"} <= set(CONSTANTS)
+    assert {"R_for", "APP", "tau_C", "theta_T", "X_g"} <= set(CONSTANTS)
     assert "Target_CPI" not in CONSTANTS
-    s = Scenario(constants={"Simple_ROI": 0.06, "R_for": 0.05})
-    assert s.constants == {"Simple_ROI": 0.06}
-    assert any(l.strip() == "B§Simple_ROI 0 0 I=0.06" for l in build(s))
+    s = Scenario(constants={"R_for": 0.03, "APP": 0.0})
+    assert s.constants == {"R_for": 0.03}
+    assert any(l.strip() == "B§R_for 0 0 I=0.03" for l in build(s))
     with pytest.raises(ValidationError):
         Scenario(constants={"Kp": 0.1})
     with pytest.raises(ValidationError):
@@ -361,14 +369,15 @@ def test_rule_split_into_parts():
 def test_2008_crisis_write_off_cuts_investment_and_the_rule_cushions_it():
     """The crisis writes off crisis_loss x NW0 of bank net worth at crisis_time (outside the idt, so the run is the
     baseline before it). After it, leverage and the retail rate rise and investment falls; at a fixed 3 % rate the
-    capital stock ends lower and inflation swings more than with the policy rule, which cuts the rate."""
+    capital stock ends lower and inflation swings more than with the policy rule, which cuts the rate. (In the 7 Dec 2026
+    model the hit to investment is milder, -13 %, and the rule barely damps the inflation swing: 27 vs 28 points.)"""
     import numpy as np
     from monetary.scenario import Scenario, build, run
     assert not any(l.startswith("B§Crisis") for l in build(Scenario()))
     lines = build(Scenario(crisis=True, crisis_loss_pct=40))
     assert any(l.startswith("B§Crisis 0 0 I=") for l in lines)
     assert any(l.startswith("B_NW ") and l.endswith("-crisis_loss*NW0*I(Crisis)") for l in lines)
-    fixed = dict(closed=False, rate_pct=3, step_pct=0)
+    fixed = dict(closed=False, rate_pct=3.9, step_pct=0)
     base, hit, rule = run(Scenario(**fixed)), run(Scenario(**fixed, crisis=True)), run(Scenario(closed=True, crisis=True))
     y = np.array(base["years"])
     S = lambda r, k: np.array(r["series"][k]["values"])
@@ -377,8 +386,8 @@ def test_2008_crisis_write_off_cuts_investment_and_the_rule_cushions_it():
     assert S(hit, "I(B_NW)")[after].min() < 0.85 * S(base, "I(B_NW)")[after].min()
     assert S(hit, "I(Leverage)")[after].max() > S(base, "I(Leverage)")[after].max() + 0.5
     assert S(hit, "I(R_retail)")[after].max() > S(base, "I(R_retail)")[after].max() + 1.0
-    assert S(hit, "I(Investment)")[after].min() < 0.5 * S(base, "I(Investment)")[after].min()
-    assert S(hit, "I(Capital_Stock)")[-1] < 0.95 * S(base, "I(Capital_Stock)")[-1]
+    assert S(hit, "I(Investment)")[after].min() < 0.9 * S(base, "I(Investment)")[after].min()
+    assert S(hit, "I(Capital_Stock)")[-1] < 0.99 * S(base, "I(Capital_Stock)")[-1]
     swing = lambda r: np.ptp(S(r, "I(CPI_filtered)")[after])
     assert swing(rule) < swing(hit)
     assert S(rule, "I(R)")[after].min() < 2.8   # the rule cuts the rate in the crisis
@@ -413,3 +422,65 @@ def test_rate_decisions_at_meetings_are_steps_on_a_grid():
     rule = np.asarray(tr["V(n_rate)"])
     late = t > 600
     assert np.abs(R[late] - rule[late]).max() < 0.0025 * 3
+
+
+# ---------------------------------------------------------------- economic shocks (NAWM-II catalogue)
+def test_shock_catalogue_persistence_follows_rho():
+    """tau = -30/ln(rho) time units (30 = one quarter), half-life ln 0.5/ln rho quarters; v1.5 changes 4, 8, 14."""
+    from monetary import shocks as sh
+    c = {x["number"]: x for x in sh.catalogue()}
+    assert c[1]["tau"] == pytest.approx(985, abs=1) and c[1]["half_life_q"] == pytest.approx(22.8, abs=0.1)
+    assert c[16]["kind"] == "iid" and c[16]["tau"] is None
+    assert all(c[n]["port"] is None for n in (6, 11, 13, 18, 22, 23))
+    v = {x["number"]: x for x in sh.catalogue("v1.5")}
+    assert v[8]["rho"] == 0.62 and v[4]["rho"] == 0.90 and v[14]["rho"] == 0.58 and v[1]["rho"] == 0.97
+
+
+def test_every_shock_port_applies_to_the_netlist():
+    """Each shock with a port adds its state (C = 1, R = tau or an iid source) and edits exactly its port lines."""
+    from monetary import shocks as sh
+    from monetary.scenario import Scenario, ShockWindow, build
+    base = build(Scenario())
+    for sid, c in sh.SHOCKS.items():
+        lines = build(Scenario(shocks=[ShockWindow(shock=sid, size=1.0, start=480, length=60)]))
+        node = c["node"]
+        assert any(l.startswith(f"C_sh_{sid} ") for l in lines) == (c["kind"] == "ar"), sid
+        readers = [l for l in lines if f"V({node})" in l]
+        assert readers and not any(f"V({node})" in l for l in base), sid
+    with pytest.raises(Exception):
+        Scenario(shocks=[{"shock": "nope", "size": 1, "start": 0}])
+
+
+def test_shock_state_is_the_ar1_filter_and_the_run_is_baseline_before_it():
+    """One 1-sigma risk-premium innovation over a quarter: the state rises to about sigma x 0.04 (annual fraction) and
+    decays with tau = 985; before the window the run is the baseline."""
+    from monetary import shocks as sh
+    from monetary.scenario import Scenario, ShockWindow, run
+    base = run(Scenario())
+    hit = run(Scenario(shocks=[ShockWindow(shock="rp", size=1.0, start=480, length=30)]))
+    y = np.array(hit["years"]) * 120
+    x = np.array(hit["series"]["V(n_sh_rp)"]["values"])
+    peak = 0.14 * 0.04
+    assert x.max() == pytest.approx(peak * 985 / 30 * (1 - np.exp(-30 / 985)), rel=0.03)
+    t1 = y[np.argmax(x)] + 985
+    assert np.interp(t1, y, x) == pytest.approx(x.max() * np.exp(-1), rel=0.05)
+    before = y < 470   # the same up to the solver's time steps (CPI is 120 d ln P/dt, so it shows them most)
+    assert np.allclose(np.array(hit["series"]["I(GDP_real)"]["values"])[before], np.array(base["series"]["I(GDP_real)"]["values"])[before], rtol=1e-4)
+    assert np.allclose(np.array(hit["series"]["I(CPI_filtered)"]["values"])[before], np.array(base["series"]["I(CPI_filtered)"]["values"])[before], atol=0.02)
+    assert np.array(hit["series"]["I(R_wholesale)"]["values"])[y > 520].max() > np.array(base["series"]["I(R_wholesale)"]["values"])[y > 520].max()
+
+
+def test_gfc_preset_hits_the_export_target_and_the_rule_cuts():
+    """The 2008/09 scenario: exports fall 12 % in 2009 (set exactly); GDP growth 2009 is below the baseline's and the
+    rule cuts the policy rate after Lehman."""
+    from monetary import shocks as sh
+    from monetary.scenario import Scenario, ShockWindow, run
+    t0 = sh.GFC_T0
+    base = run(Scenario(closed=True))
+    hit = run(Scenario(closed=True, shocks=[ShockWindow(**{k: v for k, v in w.items() if k != "note"}) for w in sh.gfc2008(t0)]))
+    t = np.array(hit["years"]) * 120
+    S = lambda r: {k: v["values"] for k, v in r["series"].items()}
+    m, mb = sh.gfc_measures(t, S(hit), t0), sh.gfc_measures(t, S(base), t0)
+    assert m["exports_2009"] == pytest.approx(-12.0, abs=0.3)
+    assert m["gdp_2009"] < mb["gdp_2009"] - 0.3
+    assert m["rate_cut"] < mb["rate_cut"] - 50

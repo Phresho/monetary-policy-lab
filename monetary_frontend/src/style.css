@@ -42,7 +42,7 @@ table.data th, table.data td { padding:4px 8px; text-align:right; border-bottom:
 .pick { display:flex; align-items:center; gap:10px; font-weight:600; margin-bottom:8px; } .pick select { padding:5px 8px; border:1px solid var(--line); border-radius:7px; background:var(--panel); color:var(--ink); max-width:100%; }
 .empty { text-align:center; padding:48px 20px; }
 h3 { font-size:16px; margin:0; }
-.tabs { display:flex; gap:4px; margin-bottom:12px; border-bottom:1px solid var(--line); }
+.tabs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:12px; border-bottom:1px solid var(--line); }
 .tabs button { padding:9px 14px; background:none; border:0; border-bottom:2.5px solid transparent; color:var(--muted); font-weight:550; }
 .tabs button.active { color:var(--ink); border-bottom-color:var(--blue); }
 .busy .chart, .busy .kpi { opacity:.55; transition:opacity .2s; }
@@ -311,3 +311,8 @@ button.mode { border:0; cursor:pointer; } button.mode:hover:not(:disabled) { box
 :root[data-theme="dark"] { --bb-board:#25251f; --bb-hole:#4b4a44; --bb-groove:#1b1b17; --bb-red:#e66767; --bb-blue:#6f93ff; }
 .schem .bb-board { fill:var(--bb-board); } .schem .bb-hole { fill:var(--bb-hole); } .schem .bb-groove { fill:var(--bb-groove); }
 .schem .bb-red, .schem .bb-blue { stroke-width:5; opacity:.7; } .schem .bb-red { stroke:var(--bb-red); } .schem .bb-blue { stroke:var(--bb-blue); }
+
+/* Shocks tab */
+.row-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.panel input[type=number] { font:inherit; padding:2px 4px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--ink); }
+.panel select { font:inherit; }

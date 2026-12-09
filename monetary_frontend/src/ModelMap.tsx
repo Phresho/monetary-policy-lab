@@ -37,7 +37,7 @@ const PLANT = 'Plant';
 const CHILDREN: Record<string, string[]> = {
   [PLANT]: ['Households', 'Banks', 'Fiscal Authority', 'NFC', 'Foreign Sector'],
   Banks: ['Wholesale banks', 'Retail banks'],
-  NFC: ['Domestic goods producers', 'Capital producers'],
+  NFC: ['Domestic goods producers', 'Intermediate goods producer', 'Capital producers'],
 };
 const PARENT: Record<string, string> = Object.fromEntries(Object.entries(CHILDREN).flatMap(([p, cs]) => cs.map(c => [c, p])));
 const LOOP = ['Target setting', 'Controller', 'Rate path', PLANT, 'Output'];
@@ -59,14 +59,15 @@ const INFO: Record<string, { role: string; about: string; element?: string }> = 
   'Rate path': { role: 'open-loop input', element: 'B§R', about: 'In open loop the policy rate r follows a given path (base rate, then a step: the sliders), and the central bank’s rule is out of the loop.' },
   [PLANT]: { role: 'plant', about: 'The economy as a multiport (NAWM-II): households, banks, the fiscal authority, the non-financial corporations and the foreign sector, connected by port pairs. Open it for the agents.' },
   Output: { role: 'output (sensor)', about: 'Inflation measurement: measures the price level P, inflation CPI = 120·d ln P/dt and its filtered value π, which is fed back to Σ (CPI values in the drawing).' },
-  Households: { role: 'agent', about: 'Income, consumption, savings and deposits, bonds, labour supply and the taxes households pay.' },
+  Households: { role: 'agent', about: 'Income, consumption decision, savings and deposits, bonds, loans for investment, labour services and the taxes households pay.' },
   Banks: { role: 'agent', about: 'Wholesale and retail banks. Open it for the two.' },
   'Wholesale banks': { role: 'sub-agent of Banks', about: 'Bank balance sheet: deposits, wholesale loans, bond holdings, net worth and dividends.' },
   'Retail banks': { role: 'sub-agent of Banks', about: 'Loans to firms and capital producers, funded by wholesale loans.' },
   'Fiscal Authority': { role: 'agent', about: 'Government spending, taxes, bond issuance, coupons and debt.' },
   NFC: { role: 'agent', about: 'Non-financial corporations: the goods market (drawn in the NFC box itself), domestic goods producers and capital producers. Open it for them.' },
   'Domestic goods producers': { role: 'sub-agent of NFC', about: 'Production, revenue, labour demand, wages, loans and interest.' },
-  'Capital producers': { role: 'sub-agent of NFC', about: 'Investment and the capital stock.' },
+  'Intermediate goods producer': { role: 'sub-agent of NFC', about: 'Aggregate supply into the goods market and the inventory buffer.' },
+  'Capital producers': { role: 'sub-agent of NFC', about: 'Investment financing (R_fin) and capital income paid to households.' },
   'Foreign Sector': { role: 'agent', about: 'Imports, exports, foreign bonds and the exchange rate.' },
 };
 // the figure's colours
@@ -81,7 +82,7 @@ const FIG = {
 };
 // The flows of goods (the goods market: supply into it, demand out of it). A wire whose node carries one of them is
 // drawn in the goods colour (orange), and so is labour (a flow of labour services); every other flow wire carries money (ECB blue).
-const GOODS_FLOWS = new Set(['Domestic_Supply', 'Imported_supply', 'Domestic_Demand', 'Public_Demand', 'Aggregate_Supply', 'Labour_demand', 'B_labour_demand']);
+const GOODS_FLOWS = new Set(['Domestic_Supply', 'Imported_supply', 'Domestic_Demand', 'Public_Demand', 'Aggregate_Supply', 'Foreign_Demand', 'Investment_goods', 'Labour_Service']);
 // The breadboard under the circuit when zoomed in on the components: hole pitch in drawing units, and its opacity from
 // the pitch on screen (pixels): hidden below 14 px, fully there from 30 px.
 const BB = 64;

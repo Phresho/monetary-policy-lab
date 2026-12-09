@@ -38,6 +38,8 @@ W_MIN, W_MAX, PER_DECADE = 1e-4, 10.0, 40
 # feedback does not remove. Reported as drift, not as an unstable policy loop.
 DRIFT_PER_YEAR = 0.1
 L_HOLD = 1e12
+C_FREEZE = 1e12   # blocks DC in a held inductor branch; a short from 1e-4 rad per time unit (|Z| = 1e-8)
+TAU_RAW = 0.01   # stand-in filter for the netlist's raw derivative in the state-space closed loop
 RC_RATE = 207.0 * 1.0   # R15 * C8 in the netlist
 OUTPUT = "I(CPI_filtered)"
 OTHER = {"I(GDP_real)": "Real GDP", "I(Investment)": "Investment", "I(L_cons)": "Consumption",
@@ -92,6 +94,30 @@ def plant_lines(s: Scenario, t_op: float) -> tuple[list[str], dict, dict, float]
         run = _run_states(s.model_dump_json())
         t = run["time"]
         override = {k: float(np.interp(t_op, t, v)) for k, v in run["states"].items()}
+        # Freeze the whole state at t_op: every inductor current and capacitor voltage of the run as .ic (frozen_text
+        # makes them the DC operating point). Holding only the integrators and the netlist's .ic quantities left the
+        # other inductors and capacitors at DC rest, out of step with the held ones: a spurious pole at +6.4 per time
+        # unit at year 2 (7 Dec 2026).
+        held = []
+        for l in lines:
+            tok = l.split()
+            if not tok or l.startswith((".", "*")):
+                continue
+            ref = tok[0].split("§")[-1]
+            if tok[0][0].upper() == "L" and f"I({ref})" in run:
+                held.append(f"I({ref})={float(np.interp(t_op, t, run[f'I({ref})'])):.12g}")
+            elif tok[0][0].upper() == "C":
+                held += [f"V({n})={float(np.interp(t_op, t, run[f'V({n.lower()})'])):.12g}" for n in tok[1:3]
+                         if n != "0" and f"V({n.lower()})" in run]
+        lines = [l for l in lines if not l.lower().startswith(".ic")]
+        # An AC analysis evaluates time = 0. The 7 Dec 2026 model reads time explicitly (Nominal_trend, the technology
+        # trend exp(g_A t/120), shock windows, the t_start gates), so time is shifted to t_op; without it the frozen
+        # state met the trend factors of t = 0 (spurious poles at +7..+10 per year at year 2; a 1 bp rate step at
+        # year 2 in the simulation dies out).
+        tpat = re.compile(r"(?<![A-Za-z0-9_])time(?![A-Za-z0-9_])", re.I)
+        lines = [l if l.startswith((".", "*")) else tpat.sub(f"(time+{t_op:.10g})", l) for l in lines]
+        j = next(k for k, l in enumerate(lines) if l.startswith(".tran"))
+        lines.insert(j, ".ic " + " ".join(dict.fromkeys(held)))
         ic = st.ic_signals
         r0 = float(np.interp(t_op, t, run["I(R)"]))
     i = nl._index(lines, "B§R 0 0 ")
@@ -99,8 +125,32 @@ def plant_lines(s: Scenario, t_op: float) -> tuple[list[str], dict, dict, float]
     return lines, ic, override, r0
 
 
-def ac_text(lines: list[str], ic: dict, override: dict, r0: float, outputs: list[str]) -> tuple[str, dict[str, str]]:
+def frozen_text(lines: list[str], ic: dict, override: dict, sources: list[str] = ()) -> tuple[str, dict[str, str]]:
+    """Translated netlist whose DC operating point is the held moment, for an AC analysis.
+
+    The model holds stocks (.ic V(node)) and inductor flows (.ic I(L): investment, loans, consumption, labour) at their
+    calibrated start, and that start is not a DC equilibrium of the inductors (shorted at DC, the investment loop has
+    negative investment). Each held inductor is therefore split into a DC current source of its held current, in
+    parallel with the inductor in series with C_FREEZE: at DC the capacitor blocks, so the branch carries exactly the
+    held current (no solve; a series DC source instead was ill-conditioned: the investment loop's small resistances
+    turned tiny voltage errors into an investment of 835), and in the analysed band the capacitor is a short, so the
+    branch is the inductor (frozen-state linearisation, as for the integrators held behind L_HOLD).
+    At a later moment plant_lines writes the run's whole state (every inductor current and capacitor voltage) as .ic.
+    sources: unused (kept for the callers); the construction needs no operating-point run."""
     text, names, _ = ng.translate(lines, ic, override)
+    out = []
+    for k, l in enumerate(text.splitlines()):
+        m = ng._L_LINE.match(l)
+        if m and m.group(5) and not l.startswith("."):
+            name, n1, n2, val, i0 = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+            out += [f"{name} {n1} {n2}fz {val}", f"Cfz{k} {n2}fz {n2} {C_FREEZE:g}", f"Ifz{k} {n1} {n2} DC {i0}"]
+        else:
+            out.append(l)
+    return "\n".join(out), names
+
+
+def ac_text(lines: list[str], ic: dict, override: dict, r0: float, outputs: list[str]) -> tuple[str, dict[str, str]]:
+    text, names = frozen_text(lines, ic, override, [f"Vrin n_rin 0 DC {r0:.12g}", "R_rin n_rin 0 1e12"])
     out = []
     for l in text.splitlines():
         if l.startswith(".ic "):
@@ -142,7 +192,7 @@ def plant(s: Scenario, t_op: float = 0.0) -> dict:
 # ---------------------------------------------------------------- controller and loop
 def controller(s: Scenario, w: np.ndarray) -> np.ndarray:
     jw = 1j * w
-    d = s.kd * jw / (1 + jw * s.tau_d) if s.derivative == "filtered" else s.kd  # "netlist": Kd times the level
+    d = s.kd * jw / (1 + jw * s.tau_d) if s.derivative == "filtered" else s.kd * jw  # "netlist": Kd*ddt(error), raw
     return s.kp + s.ki / jw + d
 
 
@@ -257,22 +307,24 @@ def closed_loop(s: Scenario, fit: dict) -> tuple[np.ndarray, np.ndarray, np.ndar
     """A, B (input: target pi*), C rows (pi, R) of the closed loop: P (fit) + H + C(s), in time units."""
     Ap, Bp, Cp, Dp = fit["A"], fit["B"], fit["C"], fit["D"]
     n = len(Ap)
-    filt = s.derivative == "filtered" and s.kd > 0
+    filt = s.kd > 0
+    # "netlist" is a raw derivative Kd*ddt(e) (7 Dec 2026 model; improper): a filter of TAU_RAW time units stands in
+    tau_d = s.tau_d if s.derivative == "filtered" else TAU_RAW
     m = n + 2 + (1 if filt else 0)   # x_p, x_h (smoothed rate = R), x_i (integral), [x_d]
     ih, ii, idd = n, n + 1, n + 2
     A = np.zeros((m, m)); B = np.zeros(m)
     # e = Cp x_p + Dp R - r,   R = x_h
     e_row = np.zeros(m); e_row[:n] = Cp; e_row[ih] = Dp
-    kp = s.kp + (0 if s.derivative == "filtered" else s.kd)  # "netlist": Kd on the level, adds to Kp
+    kp = s.kp
     u_row = kp * e_row; u_r = -kp
     u_row = u_row.copy(); u_row[ii] += s.ki
     if filt:
-        u_row = u_row + s.kd / s.tau_d * e_row; u_row[idd] -= s.kd / s.tau_d; u_r -= s.kd / s.tau_d
+        u_row = u_row + s.kd / tau_d * e_row; u_row[idd] -= s.kd / tau_d; u_r -= s.kd / tau_d
     A[:n, :n] = Ap; A[:n, ih] = Bp
     A[ih] = u_row / RC_RATE; A[ih, ih] -= 1 / RC_RATE; B[ih] = u_r / RC_RATE
     A[ii] = e_row; B[ii] = -1
     if filt:
-        A[idd] = e_row / s.tau_d; A[idd, idd] -= 1 / s.tau_d; B[idd] = -1 / s.tau_d
+        A[idd] = e_row / tau_d; A[idd, idd] -= 1 / tau_d; B[idd] = -1 / tau_d
     Cout = np.vstack([e_row, np.eye(m)[ih]])  # inflation deviation pi = Cp x_p + Dp R (e = pi - r), R
     return A, B, Cout, np.array([Dp * 0, 0.0])
 

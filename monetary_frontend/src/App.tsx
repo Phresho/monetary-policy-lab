@@ -5,6 +5,7 @@ import { FlowsView } from './FlowsView';
 import { RobustView } from './RobustView';
 import { ModelVars } from './ModelVars';
 import { RunLibrary, SimView } from './SimView';
+import { ShocksView } from './ShocksView';
 import { api } from './api';
 import { Marker } from './Chart';
 import { autoLabel, Catalogue, Run, SavedRun, Scenario } from './types';
@@ -14,8 +15,8 @@ const MAX_RUNS = 8;
 const SIDE_KEY = 'mpl.sideOpen', RIGHT_KEY = 'mpl.rightOpen', WIDE_KEY = 'mpl.rightWide';
 function stored(key: string, dflt: boolean): boolean { try { const v = localStorage.getItem(key); return v == null ? dflt : v === '1'; } catch { return dflt; } }
 function store(key: string, v: boolean) { try { localStorage.setItem(key, v ? '1' : '0'); } catch { /* private window */ } }
-type RightTab = 'sim' | 'freq' | 'robust' | 'flows' | 'vars';
-const RIGHT_TABS: [RightTab, string][] = [['sim', 'Simulation'], ['freq', 'Frequency'], ['robust', 'Robust control'], ['flows', 'Sector flows'], ['vars', 'Model variables']];
+type RightTab = 'sim' | 'shocks' | 'freq' | 'robust' | 'flows' | 'vars';
+const RIGHT_TABS: [RightTab, string][] = [['sim', 'Simulation'], ['shocks', 'Shocks'], ['freq', 'Frequency'], ['robust', 'Robust control'], ['flows', 'Sector flows'], ['vars', 'Model variables']];
 
 function Slider({ label, value, min, max, step, onChange, hint, format = v => v.toFixed(2) }:
   { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; hint?: string; format?: (v: number) => string }) {
@@ -83,7 +84,7 @@ export default function App() {
   async function run2008() {
     if (!s) return;
     const base = { ...s, crisis: true };
-    const fixed: Scenario = { ...base, closed: false, rate_pct: 3, step_pct: 0, name: '2008 crisis, fixed rate 3 %' };
+    const fixed: Scenario = { ...base, closed: false, rate_pct: 3.9, step_pct: 0, name: '2008 crisis, fixed rate 3.9 %' };
     const rule: Scenario = { ...base, closed: true, name: '2008 crisis, policy rule' };
     setBusy(true); setError('');
     try {
@@ -96,6 +97,25 @@ export default function App() {
         return all;
       });
       setCompareIds([ia]); setActiveId(ib); setS(rule); setTab('sim'); setRightOpen(true);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+
+  // Shocks tab: the scenario without its shocks (baseline) and with them; the shocked run is active, the baseline ticked.
+  async function runShockPair(shocked: Scenario) {
+    const baseline: Scenario = { ...shocked, shocks: [], name: 'baseline (no shocks)' };
+    const hit: Scenario = { ...shocked, name: 'with shocks' };
+    setBusy(true); setError('');
+    try {
+      const a = await api<Run>('/runs', baseline);
+      const b = await api<Run>('/runs', hit);
+      const ia = nextId.current++, ib = nextId.current++;
+      setRuns(old => {
+        let all = [...old, { ...a, id: ia, label: autoLabel(ia, a.scenario) + ' · baseline' }, { ...b, id: ib, label: autoLabel(ib, b.scenario) }];
+        while (all.length > MAX_RUNS) all = all.filter(x => x !== all.find(y => y.id !== ia && y.id !== ib));
+        return all;
+      });
+      setCompareIds([ia]); setActiveId(ib); setS(hit); setRightOpen(true);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
@@ -125,6 +145,7 @@ export default function App() {
     const sc = run?.scenario; if (!sc) return [];
     const out: Marker[] = sc.closed ? [{ x: sc.t_start / upy, label: ' rule fully on' }] : sc.step_pct !== 0 ? [{ x: sc.step_time / upy, label: ` rate step ${sc.step_pct >= 0 ? '+' : ''}${sc.step_pct}` }] : [];
     if (sc.crisis) out.push({ x: sc.crisis_time / upy, label: ' 2008 crisis' });
+    if (sc.shocks?.length) out.push({ x: Math.min(...sc.shocks.map(w => w.start)) / upy, label: ' shocks' });
     return out;
   }, [run, upy]);
 
@@ -188,13 +209,15 @@ export default function App() {
           <Slider label="Crisis at" value={s.crisis_time} min={0} max={cat.time.t_stop} step={12} onChange={v => set({ crisis_time: v })} format={v => `${(v / upy).toFixed(1)} yr`}/>
           <Slider label="Losses spread over" value={s.crisis_width} min={6} max={240} step={6} onChange={v => set({ crisis_width: v })} format={v => `${(v / upy * 12).toFixed(0)} months`}/>
         </>}
-        <button className="ghost" onClick={() => void run2008()} disabled={busy} title="Two runs with this crisis: the policy rate fixed at 3 %, and the policy rule; shown together">{busy ? 'Simulating…' : 'Run the 2008 comparison: fixed 3 % vs policy rule'}</button>
+        <button className="ghost" onClick={() => void run2008()} disabled={busy} title="Two runs with this crisis: the policy rate fixed at 3.9 %, and the policy rule; shown together">{busy ? 'Simulating…' : 'Run the 2008 comparison: fixed 3.9 % vs policy rule'}</button>
+        <p className="muted note">The NAWM-II shocks of 2008/09 (foreign demand, risk premium, ...) are in the Shocks tab.</p>
         <label className="check"><input type="checkbox" checked={s.steady_start} onChange={e => set({ steady_start: e.target.checked })}/>Start in steady state</label>
-        {!s.steady_start && <p className="notice warn">The netlist's own start: P jumps 0.13 → 0.27 and inflation spikes to ~26 000 % in the first months.</p>}
+        {!s.steady_start && <p className="notice warn">The netlist's own start: filtered inflation starts at 0 and jumps to the economy's inflation in the first time units.</p>}
+        {s.shocks?.length ? <p className="muted note">This scenario has {s.shocks.length} shock window{s.shocks.length > 1 ? 's' : ''} (Shocks tab).</p> : null}
         <p className="muted note">Click a flow or an element on the map to plot it for the active run (the first run starts by itself).</p>
         <button className="primary" onClick={() => void simulate()} disabled={busy}>{busy ? 'Simulating… (10–15 s)' : 'Run simulation'}</button>
         {(tab === 'freq' || tab === 'robust') && rightOpen && <p className="muted note">The analysis on the right updates by itself when you move a slider. Then run the simulation to see the gains in time.</p>}
-        <p className="muted note">Time axis: 120 model time units = 1 year (assumed from the /120 in the interest flows).</p>
+        <p className="muted note">Units (model notes, 7 Dec 2026): 120 time units = 1 year (30 = one NAWM-II quarter); money 1 = EUR 100 bn; goods 1 = output worth EUR 100 bn at t = 0 prices.</p>
       </aside>}
       <main className="centre">
         {error && <p className="notice bad">{error}</p>}
@@ -215,6 +238,7 @@ export default function App() {
           </div>
         </div>
         {tab === 'vars' ? <div className="panel"><ModelVars vars={cat.constants ?? []} draft={s} applied={run?.scenario} set={set} onRun={() => void simulate()} busy={busy}/></div>
+          : tab === 'shocks' ? <ShocksView cat={cat} s={s} set={set} run={run} compared={compared} busy={busy} onRunPair={sc => void runShockPair(sc)} upy={upy}/>
           : tab === 'flows' ? (run ? <FlowsView scenario={run.scenario}/> : <div className="panel empty"><p className="muted">Run a simulation first.</p></div>)
           : tab === 'robust' ? <RobustView scenario={s} tOp={tOp} onApply={g => set({ ...g, closed: true })}/>
           : tab === 'freq' ? <Analysis a={an} busy={anBusy} tOp={tOp} setTOp={setTOp} closedMode={s.closed} scenario={s} onPick={(ki, kd) => set({ ki, kd, closed: true })}/>

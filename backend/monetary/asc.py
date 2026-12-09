@@ -8,7 +8,7 @@ opened and run in LTspice itself.
 
 The schematic is never edited in place: the result is model/<name>_steady[_closed].asc. Every element whose
 expression differs between the netlist and the steady-start netlist (netlist.with_start) gets the new expression;
-the .ic directives are turned into comments (! -> ;). Rerun after changing parameters in the schematic: the
+a removed .ic directive is turned into a comment (! -> ;; since the 7 Dec 2026 model none are: steady.py). Rerun after changing parameters in the schematic: the
 steady state depends on them. The .net must be exported from the same .asc (View > SPICE Netlist).
 """
 from __future__ import annotations
@@ -64,14 +64,14 @@ def write(closed: bool = False, asc: Path = ASC, out: Path | None = None, ki: fl
                              f"(is the .net exported from this .asc?)")
         text[hits[0]] = f"SYMATTR Value {value}"
         changed.append(element)
-    removed = [l for l in base if l.lower().startswith(".ic")]
+    removed = [l for l in base if l.lower().startswith(".ic") and l not in final]
     for directive in removed:
         hits = [i for i, l in enumerate(text) if l.startswith("TEXT ") and l.rstrip("\r").endswith(f"!{directive}")]
         if len(hits) != 1:
             raise ValueError(f"expected directive {directive!r} once in {asc.name}, found {len(hits)}")
         text[hits[0]] = text[hits[0]].replace(f"!{directive}", f";{directive}")
-    note = ("Steady start (backend/monetary/asc.py): .ic lines and the start-up time guards removed, idt() start "
-            "values solved so every integrator is at rest at t = 0. Rerun the script after changing parameters.")
+    note = ("Steady start (backend/monetary/asc.py): idt() start values solved so every integrator is at rest at t = 0, "
+            "CPI_filtered starts at the economy's own inflation. Rerun the script after changing parameters.")
     anchor = next(i for i, l in enumerate(text) if l.startswith("TEXT "))
     x, y = text[anchor].split()[1:3]
     text.insert(anchor, f"TEXT {x} {int(y) - 120} Left 2 ;{note}")

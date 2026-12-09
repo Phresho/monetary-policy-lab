@@ -1,4 +1,4 @@
-"""Builds run netlists from the unchanged LTspice model (model/Model_Bank_20261111_bank_cleaned up.net).
+"""Builds run netlists from the unchanged LTspice model (model/Model_Bank_20261207_loans_units.net).
 
 The model file is never edited. Each option replaces exact, asserted lines, so a change in the source netlist
 fails loudly instead of silently altering the run (same approach as backend/housing/netlist.py).
@@ -8,14 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-MODEL = Path(__file__).resolve().parents[2] / "model" / "Model_Bank_20261111_bank_cleaned up.net"   # the cleaned-up drawing (more room for the web map)
-# Start values of idt() that read a signal: CPI_filtered starts at I(CPI), which is pi_bar while time < 0.1.
-IC_SIGNALS = {"I(CPI)": 0.02}
+MODEL = Path(__file__).resolve().parents[2] / "model" / "Model_Bank_20261207_loans_units.net"   # the cleaned-up drawing (more room for the web map)
+# Start values of idt() that read a signal: in a steady-start run CPI_filtered starts at I(CPI) (set_steady_start); the
+# value is the start guess, steady.steady_start replaces it by the inflation the economy starts with.
+IC_SIGNALS = {"I(CPI)": 0.019}
+R_PRE = 0.039   # the netlist's rate before its step (NAWM-II steady-state policy rate, WP2200 sec. 3.2)
 
-R_OPEN = "B§R 0 0 I =if(time<400, 0.02, 0.025)"
+R_OPEN = "B§R 0 0 I =if(time<400, 0.039, 0.034)"
 PI_OLD = ("B_PI n_pi 0 V =max(-0.005,R_star+ Kp*(I(CPI_filtered)-I(Target_CPI))"
           "+limit(Ki*idt((I(CPI_filtered)-I(Target_CPI))*(time>t_start)), -0.03, 0.03)"
-          "+limit(Kd*I(CPI_filtered)-I(Target_CPI)*(time>t_start), -0.02, 0.02))")
+          "+limit(Kd*ddt(I(CPI_filtered)-I(Target_CPI))*(time>t_start), -0.02, 0.02))")
 
 
 def read_model(path: Path = MODEL) -> list[str]:
@@ -62,11 +64,11 @@ def set_constant(lines: list[str], ref: str, value: float) -> None:
 
 @dataclass(frozen=True)
 class Policy:
-    closed: bool = False           # False: the netlist's exogenous rate path (0.02, 0.025 from t = 400)
+    closed: bool = False           # False: the netlist's exogenous rate path (0.039, 0.034 from t = 400)
     kp: float | None = None        # None: the netlist's value
     ki: float | None = None
     kd: float | None = None
-    # "netlist": the expression as written (Kd multiplies the level of CPI_filtered, the t_start gate only the target).
+    # "netlist": the expression as written (Kd * ddt(error), a raw derivative, from t_start).
     # "filtered": Kd * s/(1 + s*tau_d) on the error, from t_start: D = Kd*(e - x)/tau_Dfilt with x' = (e - x)/tau_Dfilt, the
     # filter state x in an extra element B§PI_D. A raw derivative (ddt, or the exact d CPI_filtered/dt) closes an
     # algebraic loop: n_pi -> dR/dt -> capacitor currents -> d ln P/dt -> CPI -> n_pi in the same instant; LTspice's
@@ -77,9 +79,9 @@ class Policy:
 
 def set_policy(lines: list[str], p: Policy) -> None:
     """Open loop: B§R as in the netlist. Closed loop: B§R follows the smoothed policy rate V(n_rate) from t_start on
-    (before t_start the netlist's 0.02)."""
+    (before t_start the netlist's 0.039)."""
     if p.closed:
-        _replace(lines, R_OPEN, "B§R 0 0 I =if(time<t_start, 0.02, V(n_rate))")
+        _replace(lines, R_OPEN, f"B§R 0 0 I =if(time<t_start, {R_PRE:g}, V(n_rate))")
     for name, value in (("Kp", p.kp), ("Ki", p.ki), ("Kd", p.kd)):
         if value is not None:
             set_param(lines, name, value)
@@ -109,25 +111,22 @@ PI_D_LINE = "B§PI_D 0 0 I=idt((I(CPI_filtered)-I(Target_CPI)-I(PI_D))/tau_Dfilt
 # the parts of the rule B_PI (PI_OLD = max(-0.005, R_star + P + I + D)); D as in the netlist or filtered
 PI_P = "Kp*(I(CPI_filtered)-I(Target_CPI))"
 PI_I = "limit(Ki*idt((I(CPI_filtered)-I(Target_CPI))*(time>t_start)), -0.03, 0.03)"
-PI_D_NETLIST = "limit(Kd*I(CPI_filtered)-I(Target_CPI)*(time>t_start), -0.02, 0.02)"
+PI_D_NETLIST = "limit(Kd*ddt(I(CPI_filtered)-I(Target_CPI))*(time>t_start), -0.02, 0.02)"
 PI_D_FILT = "limit(Kd*(I(CPI_filtered)-I(Target_CPI)-I(PI_D))/tau_Dfilt*(time>t_start), -0.02, 0.02)"
 PI_SPLIT = "B_PI n_pi 0 V =max(-0.005,R_star+I(PI_P)+I(PI_I)+I(PI_Dterm))"
 assert PI_OLD == f"B_PI n_pi 0 V =max(-0.005,R_star+ {PI_P}+{PI_I}+{PI_D_NETLIST})"
 PI_FILTERED = PI_OLD.replace(PI_D_NETLIST, PI_D_FILT)
-SAVINGS_OLD = "B§Savings_Account_Balance 0 0 I= IF(time < 0.0001, 0, q_S0 + idt(I(Deposit)))"
-CPI_OLD = "B§CPI 0 0 I = IF(time<0.1, pi_bar, 120*ddt(ln(max(I(P),1m))))"
-CPIF_OLD = "B§CPI_filtered 0 0 I = if(time<2,0.02,idt((I(CPI) - I(CPI_filtered)) / {tau}, I(CPI)))"
+CPIF_OLD = "B§CPI_filtered 0 0 I = idt((I(CPI) - I(CPI_filtered)) / {tau}, 0)"
 
 
 def set_steady_start(lines: list[str], closed: bool) -> None:
-    """Remove the start-up aids that only make sense for the netlist's own start (see steady.py):
-    the .ic lines, and the time guards that hold the savings balance at 0 (t < 1e-4), CPI at pi_bar (t < 0.1) and
-    CPI_filtered at 0.02 (t < 2). From an equilibrium start these guards are what makes the economy jump.
+    """Prepare the netlist for the steady-state start (see steady.py): CPI_filtered's start value 0 becomes I(CPI), so
+    steady.steady_start can start it at the economy's own inflation (with 0 it jumps to the economy's inflation in the
+    first time units). The .ic lines stay: in this model they hold the stocks (capital V(n_K), loan book V(n_loans),
+    log wage V(n_lnW)) and the inductor flows (investment, loans, consumption, labour) at their calibrated start;
+    without them the DC operating point has negative investment and labour.
     Closed loop: B§R follows V(n_rate) from t = 0 (no hand-over jump at t_start; the integral term in B_PI still
     starts at t_start)."""
-    lines[:] = [l for l in lines if not l.lower().startswith(".ic")]
-    _replace(lines, SAVINGS_OLD, "B§Savings_Account_Balance 0 0 I= q_S0 + idt(I(Deposit))")
-    _replace(lines, CPI_OLD, "B§CPI 0 0 I = 120*ddt(ln(max(I(P),1m)))")
     _replace(lines, CPIF_OLD, "B§CPI_filtered 0 0 I = idt((I(CPI) - I(CPI_filtered)) / {tau}, I(CPI))")
     if closed:
         i = _index(lines, "B§R 0 0 ")

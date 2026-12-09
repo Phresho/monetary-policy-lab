@@ -201,7 +201,9 @@ def model_map() -> dict:
 
 # ---------------------------------------------------------------- flows between agents (for the block diagram)
 # Elements drawn outside every box that carry a current between sectors, and the box they belong to.
-OUTSIDE_AGENT = {"B_coup_bank": "Wholesale banks", "B§Forein_Cons": "Foreign Sector", "C_NFA": "Foreign Sector", "R14": "Foreign Sector"}
+OUTSIDE_AGENT = {"B_coup_bank": "Wholesale banks", "L§Forein_Cons": "Foreign Sector", "B§Forein_Cons": "Foreign Sector",
+                 "C_NFA": "Foreign Sector", "R14": "Foreign Sector", "B§Tax_Expense": "Households", "B§Transfers": "Fiscal Authority",
+                 "Labour_Service": "Households", "B§New_loans": "Retail banks", "C_loans": "Retail banks", "R_repay": "Retail banks"}
 CARRIERS = {"inductor", "behavioural current", "current source"}   # elements whose current is a flow
 
 
@@ -280,14 +282,15 @@ def agent_flows() -> list[dict]:
 # ---------------------------------------------------------------- dashboard: imported variables outside the plant
 # Boxes of the drawing that make up the plant (the user's plant figure) and the blocks of the loop around it.
 PLANT_BOXES = {"Households", "Banks", "Wholesale banks", "Retail banks", "Fiscal Authority", "NFC",
-               "Domestic goods producers", "Capital producers", "Foreign Sector"}
+               "Domestic goods producers", "Intermediate goods producer", "Capital producers", "Foreign Sector"}
 LOOP_BOXES = {"Central Bank": "Controller", "CPI values": "Output", "Shock": "Economic shock"}
 DASH_GROUPS = {   # the signal-only sources outside the plant boxes, by what they describe
     "Interest rates": ["R_Savings", "R_D", "R_wholesale", "R_retail", "R_ret_target", "y_LT", "R_for", "Coupon_LT", "Leverage"],
     "Balance sheets and stocks": ["Savings_Account_Balance", "B_loanbal", "B_NW", "Capital_Stock", "Government_Debt", "Issuance",
                                   "B_LT", "B_ST", "BLh_tgt", "dBLh", "B_L_hh", "B_L_bank", "B_F", "B_F_eur", "RWA", "D_bank", "Bonds_Clearing_Check"],
-    "Returns and prices": ["ROI", "Endo_ROI", "Simple_ROI", "MPK", "Profit", "Wage_index", "Exchange_rate", "lnE"],
-    "Aggregates": ["GDP_real", "GDP_nom", "HH_Capital"],
+    "Returns and prices": ["ROI", "Endo_ROI", "MPK", "Exchange_rate", "lnE", "P_d"],
+    "Wage setting": ["C_real", "C_hab", "MRS", "W_target", "W_nom", "Wage_gap"],
+    "Aggregates": ["GDP_real", "GDP_nom", "Net_investment", "C_star", "Nominal_trend"],
     "Policy instruments": ["APP"],
 }
 

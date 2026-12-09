@@ -9,18 +9,19 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import netlist as nl, ngspice as ng, steady
+from . import netlist as nl, ngspice as ng, shocks as sh, steady
 
-UNITS_PER_YEAR = 120.0   # the interest flows divide annual rates by 120 and delta_k = 10 %/120: 120 units = 1 year
+UNITS_PER_YEAR = 120.0   # 120 time units = 1 year (30 = one NAWM-II quarter); money 1 = EUR 100 bn, P_d(0) = 1 (model notes, 7 Dec 2026)
 T_STOP = 1600.0
 POINTS = 1601            # output grid: one point per time unit
 
 _P = ng.parse_params(nl.read_model())
 DEFAULTS = {"kp": _P["kp"], "ki": _P["ki"], "kd": _P["kd"], "r_star": _P["r_star"], "t_start": _P["t_start"]}
-# The app starts from Ki = 0.04 instead of the netlist's 0.44: with 0.44 the closed loop oscillates (unstable, inflation
-# std 3.6 points; also without the derivative term, then 6.2); with 0.04 and the netlist's Kp 0.06 and Kd 1.5 it is
-# stable with a phase margin of about 50 degrees (tests/test_monetary.py). The netlist values stay the slider hints.
-START_KI = 0.04
+# The app starts from Ki = 0.02 instead of the netlist's 0.44, which makes the loop unstable. In the 7 Dec 2026 model
+# (steady state, Kp 0.06, Kd 1.5) Ki 0.02 gives a phase margin of about 25 degrees and Ms 2.6; Ki 0.04 (the start value
+# for the 11 Nov model) only 18 degrees, Ms 3.3, from Ki 0.05 the margins are gone. Kp 0.3, Ki 0.017 reaches 35 degrees,
+# Ms 1.85. All of these stay bounded in time-domain runs. The netlist values stay the slider hints.
+START_KI = 0.02
 PHI_TARGET = _P.get("phi_target")   # target bank leverage, a reference line in the balance-sheet panel
 
 # Changeable model variables: behavioural sources whose value is a fixed number (I=0.08), so flat over the run. The
@@ -28,19 +29,18 @@ PHI_TARGET = _P.get("phi_target")   # target bank leverage, a reference line in 
 # constant source shows up by itself; the ones below get a name, an explanation, a display unit and slider bounds
 # (display units). The inflation target has its own slider (target_pct) and is left out here.
 CONST_INFO = {
-    "Simple_ROI": ("Return on capital (Simple ROI)", "Households compare it with the policy rate: the incentive to invest, and the capital income (ROI x capital stock).", "%", 100, (0.0, 20.0)),
     "R_for": ("Foreign interest rate R_for", "Interest earned on foreign assets, and the pull toward foreign bonds against R and the long yield.", "%", 100, (-2.0, 15.0)),
-    "APP": ("Asset purchases (APP)", "Long-term bonds the central bank holds; they leave the banks' bond book (B_L_bank).", "bonds", 1, (0.0, 10.0)),
-    "Goods_Imported": ("Imported goods", "Fixed import flow of the foreign sector (paid at the exchange rate).", "/time unit", 1, (0.0, 0.2)),
-    "Goods_Exported": ("Exported goods", "Fixed export flow of the foreign sector (earned at the exchange rate).", "/time unit", 1, (0.0, 0.2)),
+    "APP": ("Asset purchases (APP)", "Long-term bonds the central bank holds (money units, 1 = EUR 100 bn); they leave the banks' bond book (B_L_bank).", "x EUR 100 bn", 1, (0.0, 40.0)),
 }
-# Tax rates: .param values of the netlist (the households' tax bill B§Tax_Expense reads them), changeable in the same
-# panel. tau_D and tau_Wf are in the netlist too but nothing reads them, so they are left out.
+# Tax rates and other .param values of the netlist, changeable in the same panel.
 PARAM_INFO = {
     "tau_C": ("Consumption tax rate τ_C", "Tax on household consumption (VAT): τ_C × consumption L_cons goes to the fiscal authority.", "%", 100, (0.0, 50.0)),
     "tau_N": ("Labour income tax rate τ_N", "Tax on the households' labour income: τ_N × Income.", "%", 100, (0.0, 60.0)),
     "tau_Wh": ("Employee social contributions τ_Wh", "Social security paid by households on their labour income: τ_Wh × Income.", "%", 100, (0.0, 50.0)),
-    "tau_K": ("Capital income tax rate τ_K", "Tax on the households' capital income: τ_K × Capital_Income.", "%", 100, (0.0, 60.0)),
+    "tau_K": ("Capital income tax rate τ_K", "Tax on the households' capital income: τ_K × R_Capital_Income.", "%", 100, (0.0, 60.0)),
+    "tau_Wf": ("Employer social contributions τ_Wf", "Paid by firms on the wage bill (Social_contributions); it also lowers the labour demand B_mpl.", "%", 100, (0.0, 50.0)),
+    "theta_T": ("Transfers share θ_T", "Share of taxes and social contributions paid back to households as transfers (B§Transfers).", "%", 100, (0.0, 100.0)),
+    "X_g": ("Trade volume X_g", "Goods exported and goods imported per time unit (both read X_g; 16 % of GDP at the start).", "goods/time unit", 1, (0.0, 0.5)),
 }
 _CONST_RE = re.compile(r"^B§(\w+)\s+(\S+)\s+(\S+)\s+I\s*=\s*([-+]?[0-9.]+(?:[eE][-+]?\d+)?)\s*$")
 
@@ -67,6 +67,23 @@ def _constants() -> dict[str, dict]:
 CONSTANTS = _constants()
 
 
+class ShockWindow(BaseModel):
+    """One innovation window of an economic shock (shocks.py): total size in the shock's unit (NAWM-II sigmas, or % /
+    pp for the foreign shocks), spread over `length` time units from `start`. A negative size reverses the shock."""
+    model_config = ConfigDict(extra="ignore")
+    shock: str = Field(max_length=10)
+    size: float = Field(ge=-50, le=50)
+    start: float = Field(ge=0, le=1600)
+    length: float = Field(30.0, ge=1, le=1200)
+
+    @field_validator("shock")
+    @classmethod
+    def _known(cls, v: str) -> str:
+        if v not in sh.SHOCKS:
+            raise ValueError(f"{v} is not a shock with a port (see /api/shocks)")
+        return v
+
+
 class Scenario(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field("New scenario", max_length=80)
@@ -79,11 +96,11 @@ class Scenario(BaseModel):
     derivative: Literal["filtered", "netlist"] = "filtered"
     tau_d: float = Field(1.0, ge=0.1, le=50)          # derivative filter, time units
     r_star: float = Field(DEFAULTS["r_star"] * 100, ge=-1, le=8)     # neutral rate, %
-    target_pct: float = Field(2.0, ge=0, le=6)        # inflation target, %
+    target_pct: float = Field(round(_P["pi_bar"] * 100, 6), ge=0, le=6)   # inflation target, % (netlist: pi_bar)
     t_start: float = Field(DEFAULTS["t_start"], ge=0, le=1500)       # integral and derivative terms start, time units
     # Exogenous rate path (open loop): base rate, then a step
-    rate_pct: float = Field(2.0, ge=-1, le=10)
-    step_pct: float = Field(0.5, ge=-5, le=5)
+    rate_pct: float = Field(nl.R_PRE * 100, ge=-1, le=10)
+    step_pct: float = Field(-0.5, ge=-5, le=5)
     step_time: float = Field(400.0, ge=0, le=1600)
     # Rate decisions at meetings (closed loop): the policy rate moves only at a meeting, every meeting_weeks, and then by
     # a whole number of steps of meeting_step_bp toward the smoothed rule V(n_rate): the gap rounded to steps (no move
@@ -103,6 +120,10 @@ class Scenario(BaseModel):
     crisis_width: float = Field(30.0, ge=1, le=240)
     # Changeable model variables {ref: value in model units}; missing ones keep the netlist's value
     constants: dict[str, float] = Field(default_factory=dict)
+    # Economic shocks (NAWM-II catalogue, shocks.py): innovation windows, the persistence vintage, edge smoothing
+    shocks: list[ShockWindow] = Field(default_factory=list, max_length=40)
+    shock_vintage: Literal["wp2200", "v1.5"] = "wp2200"
+    shock_smooth: float = Field(5.0, ge=1, le=30)    # w of the tanh edges, time units
 
     @field_validator("constants")
     @classmethod
@@ -117,9 +138,8 @@ class Scenario(BaseModel):
         return {k: float(v[k]) for k in sorted(v) if abs(v[k] - CONSTANTS[k]["value"]) > 1e-15}
 
 
-TARGET_OLD = "B§Target_CPI 0 0 I=0.02"
-NW_OLD = ("B_NW 0 0 I=NW0+idt(((I(R_wholesale)-I(R))*I(B_loanbal)+(I(y_LT)-I(R))*I(B_L_bank)+(I(R_for)-I(R))*I(B_F_eur))/120"
-          "-div_leak*I(B_NW))")
+TARGET_OLD = "B§Target_CPI 0 0 I=pi_bar"
+NW_OLD = "B_NW 0 0 I=NW0+idt("   # the start of the line; the idt() start value is solved (steady.py)
 
 
 MEET_W, MEET_TAU = 1.0, 0.1   # decision window (time units) and the settling time of the sample-and-holds in it
@@ -157,11 +177,11 @@ def add_meetings(lines: list[str], weeks: float, step_bp: float, r_start: float,
 
 def rest_rate(s: Scenario) -> float:
     """The start rate of a meeting run: the continuous rule's rate at the start (V(n_rate) at the steady state; the
-    netlist's 0.02 without a steady start), rounded to the step grid, so the staircase starts where the continuous
+    netlist's 0.039 without a steady start), rounded to the step grid, so the staircase starts where the continuous
     rule does and stays on a grid of whole steps (25 bp: 2.50, 2.75, ...)."""
     step = s.meeting_step_bp / 1e4
     if not s.steady_start:
-        return round(0.02 / step) * step
+        return round(nl.R_PRE / step) * step
     lines = build(s.model_copy(update={"meetings": False, "crisis": False, "name": ""}))
     st = _steady(json.dumps(lines))
     vec, _ = steady._op(lines, st.ic_signals, st.override)
@@ -173,8 +193,10 @@ def add_crisis(lines: list[str], loss: float, t_c: float, width: float) -> None:
     of `loss` x NW0 that follows it. The loss sits outside the idt(), so the integrator (and the steady-state start
     value solved for it) is unchanged: before the crisis the run is the baseline. After it, profit minus dividends
     rebuilds the net worth from the lower level."""
-    nl._replace(lines, NW_OLD, NW_OLD + "-crisis_loss*NW0*I(Crisis)")
     i = nl._index(lines, "B_NW ")
+    if not lines[i].startswith(NW_OLD):
+        raise ValueError(f"B_NW changed in the model: {lines[i]!r}")
+    lines[i] += "-crisis_loss*NW0*I(Crisis)"
     lines.insert(i + 1, "B§Crisis 0 0 I=0.5*(1+tanh((time-t_crisis)/(w_crisis/2)))")
     j = next(k for k, l in enumerate(lines) if l.lower().startswith(".param") and "nw0=" in l.lower())
     lines.insert(j + 1, f".param crisis_loss={loss:.10g} t_crisis={t_c:.10g} w_crisis={width:.10g}")
@@ -200,6 +222,7 @@ def build(s: Scenario) -> list[str]:
             nl.set_param(lines, ref, value)
         else:
             nl.set_constant(lines, ref, value)
+    sh.apply(lines, s.shocks, s.shock_vintage, s.shock_smooth)   # last: the ports read the final lines (B§R, R_for)
     return lines
 
 
@@ -218,14 +241,18 @@ SERIES = [
     ("I(L_cons)", "Consumption", "per time unit", 1),
     ("I(Investment)", "Investment", "per time unit", 1),
     ("I(Capital_Stock)", "Capital stock", "level", 1),
-    ("V(n_wage)", "Wage", "level", 1),
-    ("I(Labour_demand)", "Employment (labour demand)", "per time unit", 1),
+    ("I(W_nom)", "Nominal wage", "EUR 100k per FTE-year", 1),
+    ("I(Labour_Service)", "Employment (labour services)", "m FTE-years / time unit", 1),
     ("I(Exchange_rate)", "Exchange rate", "level", 1),
     ("I(Leverage)", "Bank leverage", "ratio", 1),
     ("I(B_NW)", "Bank net worth", "level", 1),
     ("I(B_loanbal)", "Loan balance", "level", 1),
     ("I(Government_Debt)", "Government debt", "level", 1),
     ("I(Domestic_Production)", "Domestic production", "per time unit", 1),
+    ("I(P_d)", "Domestic goods price P_d", "index", 1),
+    ("I(Goods_Exported)", "Exported goods", "per time unit", 1),
+    ("I(Goods_Imported)", "Imported goods", "per time unit", 1),
+    ("I(GDP_nom)", "Nominal GDP", "EUR 100 bn / time unit", 1),
 ]
 
 
@@ -309,6 +336,10 @@ def run(s: Scenario) -> dict:
     for key, label, unit, scale in SERIES:
         y = np.interp(t, traces["time"], traces[key]) * scale
         series[key] = {"label": label, "unit": unit, "values": [round(float(v), 6) for v in y]}
+    for sid in dict.fromkeys(w.shock for w in s.shocks):   # each shock's state x, in model units
+        c = sh.SHOCKS[sid]
+        y = np.interp(t, traces["time"], traces[f"V({c['node']})"])
+        series[f"V({c['node']})"] = {"label": f"Shock: {c['name']}", "unit": "model units", "values": [round(float(v), 8) for v in y]}
     return {"scenario": s.model_dump(), "years": [round(float(v / UNITS_PER_YEAR), 5) for v in t],
             "series": series, "metrics": metrics(s, t, series), "seconds": round(time.time() - t0, 2)}
 
