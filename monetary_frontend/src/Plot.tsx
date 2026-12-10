@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { DataTable } from './Chart';
-import { axis, baseLayout, download, toCsv, useStable, useTheme } from './viz';
+import { axis, baseLayout, download, toCsv, useStable, useTheme, usePlotResize } from './viz';
 
 type Trace = { name?: string; x?: number[]; y?: number[]; showlegend?: boolean };
 
@@ -9,6 +9,7 @@ type Trace = { name?: string; x?: number[]; y?: number[]; showlegend?: boolean }
 export function Plot({ title, data: dataIn, layout: layoutIn = {}, height = 300, note, xName = 'x', unit = '' }:
   { title: string; data: object[]; layout?: Record<string, unknown>; height?: number; note?: string; xName?: string; unit?: string }) {
   const box = useRef<HTMLDivElement>(null);
+  usePlotResize(box);
   const t = useTheme();
   const [table, setTable] = useState(false);
   const data = useStable(dataIn), layout = useStable(layoutIn);

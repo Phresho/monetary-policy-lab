@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import { Chart } from './Chart';
 import { Scenario } from './types';
-import { axis, baseLayout, sectorColor, useTheme, withAlpha } from './viz';
+import { axis, baseLayout, sectorColor, useTheme, withAlpha, usePlotResize } from './viz';
 
 interface FlowNode { node: string; elements: string[]; push: Record<string, number[]> }
 interface Flows { years: number[]; sectors: string[]; nodes: FlowNode[]; outside: string }
@@ -36,6 +36,7 @@ export function FlowsView({ scenario }: { scenario: Scenario }) {
   const [off, setOff] = useState<string[]>([]);
   const [detail, setDetail] = useState('Goods');
   const box = useRef<HTMLDivElement>(null);
+  usePlotResize(box);
 
   useEffect(() => {
     let live = true; setBusy(true);

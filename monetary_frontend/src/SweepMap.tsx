@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { Scenario } from './types';
-import { axis, baseLayout, useTheme } from './viz';
+import { axis, baseLayout, useTheme, usePlotResize } from './viz';
 
 interface Sweep { kp: number; ki: number[]; kd: number[]; ms: number[][]; pm_deg: (number | null)[][]; verdict: string[][]; t_op_years: number; approx: boolean }
 
@@ -18,6 +18,7 @@ export function SweepMap({ scenario, tOp, onPick }: { scenario: Scenario; tOp: n
   // 'around the current setting': up to 4x the current gains (at least Ki 0.1, Kd 2); else the sliders' full range
   const kiMax = near ? Math.max(0.1, 4 * scenario.ki) : 2, kdMax = near ? Math.max(2, 4 * scenario.kd) : 10;
   const box = useRef<HTMLDivElement>(null);
+  usePlotResize(box);
   const pick = useRef(onPick); pick.current = onPick;
   // only Kp, R*, target, loop and year change the map; Ki and Kd are its axes
   const key = JSON.stringify({ ...scenario, ki: 0, kd: 0, name: '', kiMax, kdMax });

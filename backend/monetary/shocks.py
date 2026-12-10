@@ -19,7 +19,7 @@ Units (my assumption, see the catalogue's note that the sizes must be calibrated
 quarterly rates or levels. A rate wedge of 1 sigma is sigma x 0.04 as an annual fraction (quarterly % -> annual), a
 level shock sigma x 0.01 (a fraction). Shocks without a sigma (foreign variables) are entered in % (or pp).
 
-The ports are those of Model_Bank_20261209_loans_units (the catalogue's table refers to the 3 Dec drawing). Shocks
+The ports are those of Model_Bank_20261210_loans_units (the catalogue's table refers to the 3 Dec drawing). Shocks
 6, 11, 13, 18, 22 and 23 have no port yet (CATALOGUE[...]["port"] is None): they need a transitory/permanent
 technology split, export prices, government consumption as a series source, trend-growth perception and split foreign
 rates.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { axis, baseLayout, download, toCsv, useStable, useTheme, valueAt, withAlpha } from './viz';
+import { axis, baseLayout, download, toCsv, useStable, useTheme, valueAt, withAlpha, usePlotResize } from './viz';
 
 // tag: the short text of the line's end label (defaults to the name)
 export interface Line { tag?: string; name: string; x: number[]; y: number[]; color: string; dash?: string; width?: number; fill?: string; fillcolor?: string; hidden?: boolean }
@@ -72,6 +72,7 @@ export function Chart({ title, unit, lines: linesIn, markers: markersIn = [], he
   { title: string; unit: string; lines: Line[]; markers?: Marker[]; height?: number; xName?: string; xSuffix?: string; note?: string;
     shapes?: object[]; annotations?: object[]; compact?: boolean; hoverFormat?: string; yRange?: number[]; now?: number }) {
   const box = useRef<HTMLDivElement>(null);
+  usePlotResize(box);
   const t = useTheme();
   const [table, setTable] = useState(false);
   const lines = useStable(linesIn), markers = useStable(markersIn), shapes = useStable(shapesIn), annotations = useStable(annotationsIn), yRange = useStable(yRangeIn);

@@ -135,3 +135,25 @@ export function download(name: string, text: string) {
   const a = document.createElement('a'); a.href = url; a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// Plotly's `responsive` only follows the window; a column dragged wider or narrower does not resize the window.
+// This watches the chart's own box and resizes the figure when its width changes (once per frame while dragging).
+export function usePlotResize(box: { current: HTMLElement | null }) {
+  useEffect(() => {
+    const node = box.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    let last = node.clientWidth, frame = 0;
+    const ro = new ResizeObserver(() => {
+      const w = node.clientWidth;
+      if (w === last || w === 0) return;
+      last = w;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!(node as unknown as { _fullLayout?: unknown })._fullLayout) return;   // not drawn yet
+        void import('plotly.js-dist-min').then(({ default: Plotly }) => { if (node.isConnected) void Plotly.Plots.resize(node); });
+      });
+    });
+    ro.observe(node);
+    return () => { cancelAnimationFrame(frame); ro.disconnect(); };
+  }, [box]);
+}

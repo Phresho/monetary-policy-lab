@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Analysis, AnalysisResult } from './Analysis';
 import { ModelMap } from './ModelMap';
 import { FlowsView } from './FlowsView';
@@ -12,7 +12,12 @@ import { autoLabel, Catalogue, Run, SavedRun, Scenario } from './types';
 import { applyThemeChoice, storedThemeChoice, ThemeChoice } from './viz';
 
 const MAX_RUNS = 8;
-const SIDE_KEY = 'mpl.sideOpen', RIGHT_KEY = 'mpl.rightOpen', WIDE_KEY = 'mpl.rightWide';
+const SIDE_KEY = 'mpl.sideOpen', RIGHT_KEY = 'mpl.rightOpen', LW_KEY = 'mpl.leftWidth', RW_KEY = 'mpl.rightWidth';
+// Column widths (px), dragged at the gutters; the circuit map keeps at least MIN_CENTRE
+const LW_MIN = 220, LW_MAX = 560, RW_MIN = 360, RW_NARROW = 540, MIN_CENTRE = 460, RAIL = 44, GUTTER = 16, PAD = 40;
+const rwWide = () => Math.min(Math.round(window.innerWidth * 0.5), 900);
+function storedNum(key: string, dflt: number): number { try { const v = Number(localStorage.getItem(key)); return Number.isFinite(v) && v > 0 ? v : dflt; } catch { return dflt; } }
+function storeNum(key: string, v: number) { try { localStorage.setItem(key, String(Math.round(v))); } catch { /* private window */ } }
 function stored(key: string, dflt: boolean): boolean { try { const v = localStorage.getItem(key); return v == null ? dflt : v === '1'; } catch { return dflt; } }
 function store(key: string, v: boolean) { try { localStorage.setItem(key, v ? '1' : '0'); } catch { /* private window */ } }
 type RightTab = 'sim' | 'shocks' | 'freq' | 'robust' | 'flows' | 'vars';
@@ -39,6 +44,7 @@ export default function App() {
   const [extra, setExtra] = useState('I(Exchange_rate)');
   // The page has three columns: settings (left), the circuit map (centre, always), results (right, in tabs)
   const [tab, setTab] = useState<RightTab>('sim');
+  const [home, setHome] = useState(0);   // the logo: the circuit map back to the overview
   const [locate, setLocate] = useState<{ key: string; seq: number }>();   // a result clicked on the right: shown on the map
   const [an, setAn] = useState<AnalysisResult>();
   const [anBusy, setAnBusy] = useState(false);
@@ -48,10 +54,43 @@ export default function App() {
   useEffect(() => applyThemeChoice(themeChoice), [themeChoice]);
   const [sideOpen, setSideOpen] = useState(() => stored(SIDE_KEY, true));     // the settings column folds in to a narrow rail
   const [rightOpen, setRightOpen] = useState(() => stored(RIGHT_KEY, true));  // so does the results column
-  const [rightWide, setRightWide] = useState(() => stored(WIDE_KEY, false));
+  const [leftW, setLeftW] = useState(() => storedNum(LW_KEY, 300));
+  const [rightW, setRightW] = useState(() => storedNum(RW_KEY, RW_NARROW));
+  const [winW, setWinW] = useState(() => window.innerWidth);
+  useEffect(() => { const on = () => setWinW(window.innerWidth); window.addEventListener('resize', on); return () => window.removeEventListener('resize', on); }, []);
   useEffect(() => store(SIDE_KEY, sideOpen), [sideOpen]);
   useEffect(() => store(RIGHT_KEY, rightOpen), [rightOpen]);
-  useEffect(() => store(WIDE_KEY, rightWide), [rightWide]);
+  useEffect(() => storeNum(LW_KEY, leftW), [leftW]);
+  useEffect(() => storeNum(RW_KEY, rightW), [rightW]);
+  // Widths as shown: the outer columns give way so the circuit map never gets narrower than MIN_CENTRE
+  const room = winW - PAD - 2 * GUTTER - MIN_CENTRE;
+  const lwShown = sideOpen ? Math.max(LW_MIN, Math.min(leftW, LW_MAX, room - (rightOpen ? RW_MIN : RAIL))) : RAIL;
+  const rwShown = rightOpen ? Math.max(RW_MIN, Math.min(rightW, room - lwShown)) : RAIL;
+  const rightWide = rightOpen && rwShown >= 720;
+  const drag = (side: 'left' | 'right') => (e: React.PointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = side === 'left' ? lwShown : rwShown;
+    const move = (ev: PointerEvent) => {
+      const d = ev.clientX - x0;
+      if (side === 'left') setLeftW(Math.max(LW_MIN, Math.min(LW_MAX, w0 + d)));
+      else setRightW(Math.max(RW_MIN, Math.min(w0 - d, room - lwShown)));
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('col-dragging'); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    document.body.classList.add('col-dragging');
+  };
+  const gutterKeys = (side: 'left' | 'right') => (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 50 : 10, d = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+    if (!d) return;
+    e.preventDefault();
+    if (side === 'left') setLeftW(Math.max(LW_MIN, Math.min(LW_MAX, lwShown + d)));
+    else setRightW(Math.max(RW_MIN, Math.min(rwShown - d, room - lwShown)));
+  };
+  const gutter = (side: 'left' | 'right', active: boolean) => active
+    ? <div className={`gutter ${side}`} role="separator" aria-orientation="vertical" tabIndex={0} aria-label={side === 'left' ? 'Width of the settings column' : 'Width of the results column'}
+        title="Drag to change the width (double-click: default)" onPointerDown={drag(side)} onKeyDown={gutterKeys(side)}
+        onDoubleClick={() => side === 'left' ? setLeftW(300) : setRightW(RW_NARROW)}/>
+    : <div className={`gutter ${side} off`} aria-hidden="true"/>;
   const locateOnMap = (key: string) => setLocate(l => ({ key, seq: (l?.seq ?? 0) + 1 }));
 
   // Frequency tab: re-analyse 300 ms after the last change (the plant is cached, so gain changes are instant;
@@ -131,7 +170,8 @@ export default function App() {
   const nl = cat.netlist;
   return <>
     <header className="topbar">
-      <div className="brand"><span className="mark">%</span>Monetary Policy Lab</div>
+      <button className="brand" onClick={() => setHome(h => h + 1)} title="Back to the system and control overview">
+        <span className="mark">%</span>Monetary Policy Lab</button>
       <div className="top-actions">
         <span className={`mode ${s.closed ? 'closed' : 'open'}`}>{s.closed ? 'Closed loop: policy rule sets the rate' : 'Open loop: rate path given'}</span>
         <span className="muted small">solver: {cat.solver ?? 'not available'}</span>
@@ -140,7 +180,8 @@ export default function App() {
         </select></label>
       </div>
     </header>
-    <div className={`layout3${sideOpen ? '' : ' left-closed'}${rightOpen ? '' : ' right-closed'}${rightWide ? ' right-wide' : ''}`}>
+    <div className={`layout3${sideOpen ? '' : ' left-closed'}${rightOpen ? '' : ' right-closed'}${rightWide ? ' right-wide' : ''}`}
+      style={{ '--lw': `${lwShown}px`, '--rw': `${rwShown}px` } as React.CSSProperties}>
       {!sideOpen ? <aside className="panel rail" aria-label="Settings (folded in)">
         <button className="ghost icon" onClick={() => setSideOpen(true)} title="Show the settings" aria-label="Show the settings" aria-expanded={false}>»</button>
         <span className="rail-label" onClick={() => setSideOpen(true)}>{s.closed ? 'Closed loop' : 'Open loop'} · settings</span>
@@ -183,11 +224,13 @@ export default function App() {
         {(tab === 'freq' || tab === 'robust') && rightOpen && <p className="muted note">The analysis on the right updates by itself when you move a slider. Then run the simulation to see the gains in time.</p>}
         <p className="muted note">120 time units = 1 year · money 1 = EUR 100 bn</p>
       </aside>}
+      {gutter('left', sideOpen)}
       <main className="centre">
         {error && <p className="notice bad">{error}</p>}
-        <ModelMap scenario={run?.scenario ?? s} draft={s} onGain={set} closed={s.closed} run={run} busy={busy} expectSec={run?.seconds ?? 12} locate={locate}
+        <ModelMap scenario={run?.scenario ?? s} draft={s} onGain={set} closed={s.closed} run={run} busy={busy} expectSec={run?.seconds ?? 12} locate={locate} home={home}
           onLoop={c => { const next = { ...s, closed: c }; setS(next); if (busy) pendingRun.current = true; else void simulate(next); }}/>
       </main>
+      {gutter('right', rightOpen)}
       {!rightOpen ? <aside className="panel rail right" aria-label="Results (folded in)">
         <button className="ghost icon" onClick={() => setRightOpen(true)} title="Show the results" aria-label="Show the results" aria-expanded={false}>«</button>
         <span className="rail-label" onClick={() => setRightOpen(true)}>Results · {RIGHT_TABS.find(x => x[0] === tab)?.[1]}</span>
@@ -197,7 +240,7 @@ export default function App() {
             {RIGHT_TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}
           </div>
           <div className="rc-tools">
-            <button className="ghost icon" onClick={() => setRightWide(w => !w)} title={rightWide ? 'Narrower results column' : 'Wider results column'} aria-label={rightWide ? 'Narrower results column' : 'Wider results column'}>{rightWide ? '→' : '←'}</button>
+            <button className="ghost icon" onClick={() => setRightW(rightWide ? RW_NARROW : rwWide())} title={rightWide ? 'Narrower results column' : 'Wider results column'} aria-label={rightWide ? 'Narrower results column' : 'Wider results column'}>{rightWide ? '→' : '←'}</button>
             <button className="ghost icon" onClick={() => setRightOpen(false)} title="Fold the results in (bigger circuit map)" aria-label="Fold the results in" aria-expanded={true}>»</button>
           </div>
         </div>

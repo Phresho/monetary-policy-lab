@@ -86,6 +86,20 @@ const GOODS_FLOWS = new Set(['Domestic_Supply', 'Imported_supply', 'Domestic_Dem
 type Quantity = 'money' | 'goods';
 const BUS_ORDER: Quantity[] = ['money', 'goods'];
 const BUS_LABEL: Record<Quantity, string> = { money: 'Money (EUR)', goods: 'Goods and labour services' };
+// The nodes of the goods and labour cables: the node of each goods flow, and both ends of a goods element drawn between
+// the agents (Labour_Service runs from the firms' n_bid to the households' n_wreal, so the whole cable is labour)
+const goodsNodeSet = (m: MapData) => new Set([...m.flows.filter(f => GOODS_FLOWS.has(f.ref)).map(f => f.node),
+  ...m.elements.filter(e => !e.sector && GOODS_FLOWS.has(e.ref)).flatMap(e => e.nodes)].filter(n => n !== '0'));
+const labourNodeSet = (m: MapData) => new Set([...m.flows.filter(f => /labour/i.test(f.ref)).map(f => f.node),
+  ...m.elements.filter(e => !e.sector && /labour/i.test(e.ref)).flatMap(e => e.nodes)].filter(n => n !== '0'));
+// What a cable carries, in words and in units a reader knows. The model's flows are per time unit (120 per year):
+// money 1 = EUR 100 bn, goods 1 = output worth EUR 100 bn at start prices, labour 1 = 1 million FTE-years.
+type Carried = 'money' | 'goods' | 'labour';
+const CARRIED: Record<Carried, { what: string; unit: string; scale: number; fmt: string }> = {
+  money: { what: 'Money', unit: 'EUR bn per year', scale: 100 * 120, fmt: ',.0f' },
+  goods: { what: 'Goods', unit: 'EUR bn per year (start prices)', scale: 100 * 120, fmt: ',.0f' },
+  labour: { what: 'Labour services', unit: 'million FTE per year', scale: 120, fmt: ',.1f' },
+};
 const BUS_OFF = 90, BUS_STAGGER = 45;   // stub: distance out of a side edge, and the spacing of stubs on one edge (drawing units)
 // The breadboard under the circuit when zoomed in on the components: hole pitch in drawing units, and its opacity from
 // the pitch on screen (pixels): hidden below 14 px, fully there from 30 px.
@@ -184,7 +198,7 @@ const T_DEFAULT = 13.33;
 // A validation run (Shocks tab, 2006-2025: backend validation.py, t_stop 3000 with a 5-year run-in) is shown in calendar
 // years: t = 0 is 2001. The time state stays in model years; only what is shown is shifted.
 const VAL_T_STOP = 3000, VAL_YEAR0 = 2001;   // years of a default run; a longer run (the 2006-2025 validation) sets its own end
-type Sel = { type: 'block' | 'port' | 'node' | 'el' | 'instr' | 'pid'; id: string; q?: 'e' | 'f' };
+type Sel = { type: 'block' | 'port' | 'node' | 'el' | 'instr' | 'pid'; id: string; q?: 'e' | 'f'; fl?: string };   // fl: the flow picked on a cable with several
 // a pinned details card: its selection, where it sits in the map panel, and its own trace (sk: the scenario and trace it belongs to)
 type Pin = { key: number; sel: Sel; at: [number, number]; trace?: Trace; busy: boolean; sk: string };
 const fmt = (v: number) => !isFinite(v) ? '–' : Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(3);
@@ -291,7 +305,7 @@ const DOT_D = 24, DOT_MAX_PX = 6, DOT_MIN_PX = 1.5;    // diameter of a moving d
 const sized = (du: number, unit: number, maxPx: number) => Math.min(du, maxPx * unit);   // unit: drawing units per pixel
 
 // draft: the settings being edited (the ECB block shows its gains live); onGain: the ▲ ▼ steps in the K boxes
-export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, vars, locate, onLoop, draft, onGain }: { scenario: unknown; closed: boolean; run?: SavedRun; busy?: boolean; expectSec?: number; vars?: ReactNode; locate?: { key: string; seq: number }; onLoop?: (closed: boolean) => void;
+export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, vars, locate, home = 0, onLoop, draft, onGain }: { scenario: unknown; closed: boolean; run?: SavedRun; busy?: boolean; expectSec?: number; vars?: ReactNode; locate?: { key: string; seq: number }; home?: number; onLoop?: (closed: boolean) => void;
   draft?: Scenario; onGain?: (patch: Partial<Scenario>) => void }) {
   const t = useTheme();
   const KIND = kindColor(t);
@@ -548,6 +562,11 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     setWhole(on); setSel(undefined); cancelAnimationFrame(anim.current);
     if (on && m) { const b = m.bounds; setVb([b[0], b[1], b[2] - b[0], b[3] - b[1]]); } else setVb(view(focusBoxOf(focus, open), 0.03));
   }
+  useEffect(() => {   // the app's logo: back to the system and control overview (the feedback loop, everything closed)
+    if (!home || !m) return;
+    setWhole(false); setPins([]); crumb(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home]);
   useEffect(() => {   // start: the feedback loop, or the blocks named in ?open=Plant,Banks (a link to a view)
     if (!m) return;
     const want = (new URLSearchParams(window.location.search).get('open') ?? '').split(',').map(x => x.trim()).filter(x => LOOP.includes(x) || inPlant(x));
@@ -647,7 +666,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     let g0 = Math.max(...up.map(r => r.y2)), g1 = Math.min(...lo.map(r => r.y1));
     if (!(g1 - g0 > 120)) { g0 = Math.max(...top.map(r => r.y2)) + 60; g1 = g0 + 300; }
     const busY: Record<Quantity, number> = Object.fromEntries(BUS_ORDER.map((q, k) => [q, g0 + (g1 - g0) * (k + 1) / (BUS_ORDER.length + 1)])) as Record<Quantity, number>;
-    const goodsN = new Set(m.flows.filter(f => GOODS_FLOWS.has(f.ref)).map(f => f.node));
+    const goodsN = goodsNodeSet(m);
     const qOf = (node: string): Quantity => goodsN.has(node) ? 'goods' : 'money';
     const fN = new Set([...m.flows.map(f => f.node), ...m.elements.filter(e => !e.sector).flatMap(e => e.nodes).filter(n => n !== '0' && !/^NC_/i.test(n))]);
     const isFlowNode = (n: string) => fN.has(n);
@@ -682,9 +701,14 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     const onNode = (m?.elements ?? []).filter(e => e.nodes.includes(node));
     const inBox = (e: El) => !!box && (e.sector === box || (!!e.sector && within(box, e.sector)));
     const carriers = onNode.filter(e => (box ? inBox(e) : true) && ['inductor', 'behavioural current', 'current source'].includes(e.kind));
-    return { box, node, onNode, carriers };
+    const near = (a: string) => !box || a === box || within(box, a) || within(a, box);
+    // the flows over this cable: the model's flows between agents on this node, else the carrying elements
+    const recs = (m?.flows ?? []).filter(f => f.node === node && (near(f.from) || near(f.to)));
+    const flows = recs.length ? recs.filter((f, i) => recs.findIndex(g => g.ref === f.ref) === i).map(f => ({ ref: f.ref, element: f.element, from: f.from, to: f.to }))
+      : carriers.map(e => ({ ref: e.ref, element: e.name, from: undefined as string | undefined, to: undefined as string | undefined }));
+    return { box, node, onNode, carriers, flows };
   })() : undefined;
-  const traceKey = (x?: Sel) => { const ps = portOf(x); return ps ? (ps.node === '0' ? undefined : x?.q === 'f' && ps.carriers[0] ? ps.carriers[0].name : `V(${ps.node})`)
+  const traceKey = (x?: Sel) => { const ps = portOf(x); return ps ? (ps.node === '0' ? undefined : x?.q === 'f' && ps.flows.length ? (ps.flows.find(f => f.element === x.fl) ?? ps.flows[0]).element : `V(${ps.node})`)
     : x?.type === 'el' ? x.id : x?.type === 'instr' ? 'B§R' : undefined; };
   const traceOf = traceKey(sel);
   // the pinned cards' traces: fetched when a card is pinned or changed, and again for a new run
@@ -762,7 +786,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
 
   const nameOf = (el: string) => SIGNAL_NAME[el] ?? m.elements.find(x => x.name === el)?.ref.replace(/_/g, ' ') ?? el;
   const colorOf = (id: string) => id === 'Banks' ? sectorColor(t, 'Wholesale banks') : id === 'NFC' ? sectorColor(t, 'Domestic goods producers') : sectorColor(t, id);
-  const goodsNodes = new Set(m.flows.filter(f => GOODS_FLOWS.has(f.ref)).map(f => f.node));
+  const goodsNodes = goodsNodeSet(m), labourNodes = labourNodeSet(m);
   const flowColor = (node: string) => goodsNodes.has(node) ? t.goods : t.money;
   const busColor = (q: Quantity) => q === 'goods' ? t.goods : t.money;
   // the nodes drawn as a flow: those of the flows between agents, and those of the elements drawn outside every box
@@ -934,24 +958,31 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     const ps = portOf(s), el = s.type === 'el' ? m!.elements.find(e => e.name === s.id) : undefined, selBlock = s.type === 'block' ? s.id : undefined;
     const wTr = tr ? inWin(tr.years, tr.values) : undefined;
     return <>
-        {ps ? <>
-          <h3>{ps.box ? `${ps.box} · port on ${ps.node}` : `Node ${ps.node}`}</h3>
-          {ps.node === '0' ? <p className="small">The return (ground) of the port pairs: every flow returns through it.</p> : <>
-            <div className="segmented small-seg qpick" role="group" aria-label="Quantity">
-              <button className={s.q === 'f' ? 'active' : ''} disabled={!ps.carriers.length} onClick={() => set({ ...s, q: 'f' })}>f: flow</button>
-              <button className={s.q !== 'f' ? 'active' : ''} onClick={() => set({ ...s, q: 'e' })}>e: effort</button>
-            </div>
-            <p className="muted small">{s.q === 'f' && ps.carriers[0]
-              ? <>The flow through the port: the current through <code>{ps.carriers[0].name}</code>{ps.carriers.length > 1 ? ` (and ${ps.carriers.length - 1} more on this node)` : ''}.</>
-              : <>The effort: the voltage of node <code>{ps.node}</code> against ground.</>}</p>
+        {ps ? (() => {
+          if (ps.node === '0') return <><h3>Return wire</h3><p className="small">Every flow comes back over this wire, so the circuit is closed. Nothing is traded over it.</p></>;
+          const kind: Carried = labourNodes.has(ps.node) ? 'labour' : goodsNodes.has(ps.node) ? 'goods' : 'money', cu = CARRIED[kind];
+          const color = kind === 'money' ? t.money : t.goods, agent = (a?: string) => a ? disp(blockOfDrawing(a)) : '';
+          const cur = ps.flows.find(f => f.element === s.fl) ?? ps.flows[0];
+          if (s.q !== 'f' || !cur) return <>   {/* the e mark: the effort behind the flow */}
+            <h3>{cur ? pretty(cur.ref) : pretty(ps.node)}: effort</h3>
+            <p className="small">The pressure that drives {cur ? <>the flow of <b>{pretty(cur.ref)}</b></> : 'the flows here'}, such as a price, a wage or an interest rate. The flow itself is on the coloured label.</p>
             {busy ? <p className="muted note">Simulating the current scenario…</p>
-              : tr ? <Chart xSuffix={ySuf} title={tr.trace} unit={s.q === 'f' ? 'flow per time unit' : 'effort (node voltage)'} height={150} markers={nowMark} now={nowAt} lines={[{ name: tr.trace, x: wTr!.x, y: wTr!.y, color: isFlow(ps.node) ? flowColor(ps.node) : t.ink2 }]}/>
-              : <p className="muted note">No tr.</p>}
-            <h3 className="mt">On this node</h3>
-            <ul className="conn">{ps.onNode.map(e => <li key={e.name}><button className="link-btn" onClick={() => set({ type: 'el', id: e.name })}>{e.ref}</button>
-              <small className="muted"> {e.kind}{e.sector ? ` · ${blockOfDrawing(e.sector)}` : ''}</small></li>)}</ul>
-          </>}
-        </> : s.type === 'pid' ? (() => {
+              : tr ? <Chart xSuffix={ySuf} title={pretty(cur?.ref ?? ps.node)} unit="effort" height={170} markers={nowMark} now={nowAt} lines={[{ name: 'effort', x: wTr!.x, y: wTr!.y, color: t.ink2 }]}/> : null}
+            {cur && <button className="link-btn" onClick={() => set({ ...s, q: 'f' })}>Show the flow</button>}
+          </>;
+          const v = (y: number[]) => y.map(x => x * cu.scale), nowV = tr && wTr!.y.length ? (() => { const i = wTr!.x.findIndex(x => x >= (nowAt ?? Infinity)); return v(wTr!.y)[i < 0 ? wTr!.y.length - 1 : i]; })() : undefined;
+          return <>
+            <h3 style={{ color }}>{pretty(cur.ref)}</h3>
+            <p className="small"><b>{cu.what}</b>{cur.from && cur.to ? <> flows from <b>{agent(cur.from)}</b> to <b>{agent(cur.to)}</b>.</> : <> flows over this cable.</>}
+              {nowV != null && <> Now: <b>{nowV.toLocaleString(undefined, { maximumFractionDigits: kind === 'labour' ? 1 : 0 })}</b> {cu.unit}.</>}</p>
+            {ps.flows.length > 1 && <p className="small">This cable carries {ps.flows.length} flows: {ps.flows.map((f, i) => <span key={f.element + f.ref}>{i > 0 && ', '}
+              {f === cur ? <b>{pretty(f.ref)}</b> : <button className="link-btn" onClick={() => set({ ...s, fl: f.element })}>{pretty(f.ref)}</button>}</span>)}.</p>}
+            {busy ? <p className="muted note">Simulating the current scenario…</p>
+              : tr ? <Chart xSuffix={ySuf} title={`${pretty(cur.ref)} (${cu.unit})`} unit={cu.unit} height={180} markers={nowMark} now={nowAt} hoverFormat={cu.fmt}
+                  lines={[{ name: pretty(cur.ref), x: wTr!.x, y: v(wTr!.y), color }]}/>
+              : <p className="muted note">Run a simulation to see this flow over time.</p>}
+          </>;
+        })() : s.type === 'pid' ? (() => {
           const info = PID_PART[s.id] ?? PID_PART.P;
           if (!parts) return <><h3>{info.title}</h3><p className="small">{info.about}</p><p className="muted note">{run ? 'Loading the parts of the rule…' : 'Run a simulation first.'}</p></>;
           const x = parts.years, S = parts.series, w = (k: string) => inWin(x, S[k]);
@@ -1094,7 +1125,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           else if (hit?.closest('[data-scrim]') && loopLeaf) toggle(loopLeaf);
           else if (elh) setSel({ type: 'el', id: elh.getAttribute('data-el')! });
           else if (pm) setSel({ type: 'port', id: pm.getAttribute('data-port')!, q: pm.getAttribute('data-q') === 'e' ? 'e' : 'f' });
-          else if (wn && wn.getAttribute('data-node')) setSel({ type: 'node', id: wn.getAttribute('data-node')!, q: 'e' });
+          else if (wn && wn.getAttribute('data-node')) setSel({ type: 'node', id: wn.getAttribute('data-node')!, q: 'f' });
           else if (ins) { const id = ins.getAttribute('data-instr')!; setSel(id === 'rpath' ? { type: 'instr', id: 'u' } : id === 'd' ? { type: 'el', id: 'B§Shock' } : id === 'pi*' ? { type: 'el', id: 'B§Target_CPI' } : id === 'pi' ? { type: 'el', id: 'B§CPI_filtered' } : id === 'P' ? { type: 'el', id: 'B§P' } : { type: 'instr', id }); }
           else if (bl) setSel({ type: 'block', id: bl.getAttribute('data-block')! });
           else setSel(undefined);
