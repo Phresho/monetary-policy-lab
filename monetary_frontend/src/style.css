@@ -125,8 +125,16 @@ table.data td.small { font-size:12px; color:var(--ink2); white-space:normal; }
 /* circuit map: full-width canvas with a floating details card */
 .mapwrap { min-width:0; } .map-panel { position:relative; }
 .schem { height:calc(100vh - 230px); min-height:520px; }
-.elinfo.floating { position:absolute; top:112px; right:28px; width:330px; max-height:calc(100% - 140px); overflow:auto; margin:0; box-shadow:0 6px 24px rgba(0,0,0,.14); z-index:2; }
-.elinfo.floating .pin-close { position:sticky; top:0; float:right; border:0; background:none; color:var(--muted); font-size:20px; line-height:1; padding:0 2px; }
+.elinfo.floating { position:absolute; top:112px; right:28px; width:270px; padding:10px 12px; font-size:13px; max-height:calc(100% - 140px); overflow:auto; margin:0; box-shadow:0 6px 24px rgba(0,0,0,.14); z-index:2; }
+.elinfo.floating .card-tools { position:sticky; top:-14px; z-index:1; display:flex; justify-content:flex-end; align-items:center; gap:4px; margin:-6px -6px 2px; padding:2px 0; background:var(--panel); }
+.elinfo.floating .card-tools.drag { justify-content:space-between; cursor:move; user-select:none; }
+.elinfo.floating .pin-close, .elinfo.floating .pin-btn { border:0; background:none; color:var(--muted); font-size:20px; line-height:1; padding:0 2px; cursor:pointer; }
+.elinfo.floating .pin-btn { font-size:15px; } .elinfo.floating .pin-btn:hover, .elinfo.floating .pin-close:hover { color:var(--ink); }
+.elinfo.floating.pinned { border:1.5px solid var(--blue); max-height:340px; z-index:3; }
+.elinfo.floating h3 { font-size:14px; } .elinfo.floating .small, .elinfo.floating p { font-size:12px; } .elinfo.floating .conn { font-size:12px; }
+.shock-tip { position:absolute; z-index:5; width:280px; padding:10px 12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 24px rgba(0,0,0,.16); font-size:13px; pointer-events:none; }
+.shock-tip .st-row { display:grid; grid-template-columns:1fr; margin-top:6px; } .shock-tip .st-row span { color:var(--ink2); }
+.shock-tip .st-line { fill:none; stroke-width:1.8; } .shock-tip .st-zero { stroke:var(--line); stroke-width:1; } .shock-tip small { display:block; color:var(--muted); }
 @media (max-width:900px) { .elinfo.floating { position:static; width:auto; max-height:none; box-shadow:none; margin-top:10px; } }
 .schem .scrim { fill:var(--surface); opacity:.72; cursor:zoom-out; }
 /* block map (housing-style): straight flows between agents */
@@ -316,3 +324,13 @@ button.mode { border:0; cursor:pointer; } button.mode:hover:not(:disabled) { box
 .row-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .panel input[type=number] { font:inherit; padding:2px 4px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--ink); }
 .panel select { font:inherit; }
+
+/* buses between the agents (ModelMap, bus view) and the loop's bullets */
+.buses .bus-stub { fill:none; stroke-width:12; stroke-linejoin:round; opacity:.85; }
+.buses .bus-bar { stroke-width:26; stroke-linecap:round; }
+.buses .bus-label { font-size:44px; font-weight:650; text-anchor:end; dominant-baseline:central; }
+.loop-bullet circle { fill:var(--ink); stroke:none; cursor:pointer; }
+.loop-bullet .lb-sym { fill:var(--panel); font-size:22px; font-weight:650; text-anchor:middle; dominant-baseline:central; pointer-events:none; }
+.loop-bullet .lb-val { fill:var(--ink2); font-size:16px; text-anchor:middle; }
+.loop-bullet.off circle { fill:var(--muted); opacity:.6; }
+.pid-step g { cursor:pointer; } .pid-step g:hover path { fill:var(--ink); }

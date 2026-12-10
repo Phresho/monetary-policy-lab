@@ -2,7 +2,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { api } from './api';
 import { Chart } from './Chart';
 import { Plot } from './Plot';
-import { SavedRun, Scenario } from './types';
+import { SavedRun, Scenario, ShockShape } from './types';
 import { sectorColor, Theme, useTheme, withAlpha } from './viz';
 
 // The circuit map, after the housing app's model map (Jesse), in layers that unfold in place:
@@ -40,25 +40,22 @@ const CHILDREN: Record<string, string[]> = {
   NFC: ['Domestic goods producers', 'Intermediate goods producer', 'Capital producers'],
 };
 const PARENT: Record<string, string> = Object.fromEntries(Object.entries(CHILDREN).flatMap(([p, cs]) => cs.map(c => [c, p])));
-const LOOP = ['Target setting', 'Controller', 'Rate path', PLANT, 'Output'];
+// the loop's blocks; the target π* and the open-loop rate path are bullets on their lines, not blocks
+const LOOP = ['Controller', PLANT, 'Output'];
 // block -> box of the LTspice drawing whose circuit it holds (plant blocks are the drawing's boxes themselves)
 const DRAWING: Record<string, string> = { Controller: 'Central Bank', Output: 'CPI values' };
-const drawingOf = (id: string) => DRAWING[id] ?? (id === PLANT || id === 'Target setting' || id === 'Rate path' ? undefined : id);
+const drawingOf = (id: string) => DRAWING[id] ?? (id === PLANT ? undefined : id);
 const blockOfDrawing = (title: string) => Object.entries(DRAWING).find(([, v]) => v === title)?.[0] ?? title;
 const TITLE: Record<string, [string, string]> = {   // title and subtitle, as in the figure
-  'Target setting': ['Mandate', '(Governing Council · π*)'],
-  Controller: ['Central bank', '(ECB · policy rule)'],
-  'Rate path': ['Rate path', '(given, open loop)'],
-  [PLANT]: ['Eurozone-Economy', '(NAWM-II multiport)'],
-  Output: ['Inflation measurement', '(CPI)'],
+  Controller: ['ECB', 'policy rule'],
+  [PLANT]: ['Eurozone economy', 'NAWM-II multiport'],
+  Output: ['Eurostat', 'HICP'],
 };
 const disp = (id: string) => TITLE[id]?.[0] ?? id;   // the name shown for a block (the ids stay as in the code)
 const INFO: Record<string, { role: string; about: string; element?: string }> = {
-  'Target setting': { role: 'mandate (setpoint)', element: 'B§Target_CPI', about: 'The Governing Council sets the inflation target π* (Target_CPI in the drawing).' },
-  Controller: { role: 'controller', about: 'The central bank (ECB): the policy rule B_PI and the rate smoothing R15·C8 (207 time units) set the policy rate r, the input u of the plant (closed loop).' },
-  'Rate path': { role: 'open-loop input', element: 'B§R', about: 'In open loop the policy rate r follows a given path (base rate, then a step: the sliders), and the central bank’s rule is out of the loop.' },
-  [PLANT]: { role: 'plant', about: 'The economy as a multiport (NAWM-II): households, banks, the fiscal authority, the non-financial corporations and the foreign sector, connected by port pairs. Open it for the agents.' },
-  Output: { role: 'output (sensor)', about: 'Inflation measurement: measures the price level P, inflation CPI = 120·d ln P/dt and its filtered value π, which is fed back to Σ (CPI values in the drawing).' },
+  Controller: { role: 'ECB', about: 'The policy rule B_PI and the smoothing R15·C8 set the policy rate r.' },
+  [PLANT]: { role: 'Eurozone economy', about: 'Households, banks, fiscal authority, firms (NFC) and the foreign sector. Open it for the agents.' },
+  Output: { role: 'Eurostat', about: 'Measures the price level P and inflation π (filtered), fed back to Σ.' },
   Households: { role: 'agent', about: 'Income, consumption decision, savings and deposits, bonds, loans for investment, labour services and the taxes households pay.' },
   Banks: { role: 'agent', about: 'Wholesale and retail banks. Open it for the two.' },
   'Wholesale banks': { role: 'sub-agent of Banks', about: 'Bank balance sheet: deposits, wholesale loans, bond holdings, net worth and dividends.' },
@@ -83,6 +80,13 @@ const FIG = {
 // The flows of goods (the goods market: supply into it, demand out of it). A wire whose node carries one of them is
 // drawn in the goods colour (orange), and so is labour (a flow of labour services); every other flow wire carries money (ECB blue).
 const GOODS_FLOWS = new Set(['Domestic_Supply', 'Imported_supply', 'Domestic_Demand', 'Public_Demand', 'Aggregate_Supply', 'Foreign_Demand', 'Investment_goods', 'Labour_Service']);
+// Buses (after the housing app's bus view, J. de Klerk): with the economy open, the cables between the agents are
+// replaced by one bus per conserved quantity (money; goods, labour services included). A bus is one node, so its flows add up to zero;
+// every agent port reaches its bus by a short stub. The returns run through ground, so they are not drawn.
+type Quantity = 'money' | 'goods';
+const BUS_ORDER: Quantity[] = ['money', 'goods'];
+const BUS_LABEL: Record<Quantity, string> = { money: 'Money (EUR)', goods: 'Goods and labour services' };
+const BUS_OFF = 90, BUS_STAGGER = 45;   // stub: distance out of a side edge, and the spacing of stubs on one edge (drawing units)
 // The breadboard under the circuit when zoomed in on the components: hole pitch in drawing units, and its opacity from
 // the pitch on screen (pixels): hidden below 14 px, fully there from 30 px.
 const BB = 64;
@@ -91,14 +95,16 @@ const FIG_BAR = 30;   // the header bar of a closed loop block (the + sits in it
 
 // ---------------------------------------------------------------- layout (map units)
 const HEAD = 40;   // header band of a block
-const TARGET: Box = { x: -170, y: 326, w: 230, h: 120 };   // left of Σ with room for π* and its label (clear of the − sign)
 const SUM = { x: 340, y: 386, r: 24 };
+const TGT_X = SUM.x - 230;   // the target π*: a bullet at the start of its line to Σ
 const CTRL: Box = { x: 460, y: 300, w: 250, h: 172 };
 const RATE: Box = { x: 460, y: 520, w: 250, h: 104 };
 const SWITCH_X = 860;   // where u is taken from the controller (closed) or the rate path (open)
 const P_CLOSED: Box = { x: 1080, y: 256, w: 440, h: 260 };
 const YC = CTRL.y + CTRL.h / 2;   // the loop's axis: e, u, P run along it
-const outputBox = (p: Box): Box => ({ x: p.x + p.w + 200, y: YC - 60, w: 240, h: 120 });
+// Eurostat (the CPI values of the drawing): closed a small block; opened in place, growing round the loop's axis
+const OUT_OPEN = { w: 440, h: 520 };
+const outputBox = (p: Box, opened = false): Box => opened ? { x: p.x + p.w + 200, y: YC - OUT_OPEN.h / 2, w: OUT_OPEN.w, h: OUT_OPEN.h } : { x: p.x + p.w + 200, y: YC - 60, w: 240, h: 120 };
 // The PID figure of the central bank (TikZ cm x 100, y up): its viewBox, and its scale when the block is opened.
 const PID = { x0: -545, y0: -185, w: 1460, h: 370, s: 0.75 };
 const PID_VB = `${PID.x0} ${PID.y0} ${PID.w} ${PID.h}`;
@@ -174,8 +180,13 @@ const within = (outer: string, inner: string) => { let v: string | undefined = i
 const inPlant = (id: string) => within(PLANT, id);
 interface DashVar { name: string; ref: string; group: string; expr: string; constant?: boolean; box: string | null; readers: { name: string; ref: string; sector: string | null }[] }
 type DashVals = { years: number[]; series: Record<string, number[]> };
-const T_DEFAULT = 13.33;   // years of a default run; a longer run (the 2006-2025 validation) sets its own end
+const T_DEFAULT = 13.33;
+// A validation run (Shocks tab, 2006-2025: backend validation.py, t_stop 3000 with a 5-year run-in) is shown in calendar
+// years: t = 0 is 2001. The time state stays in model years; only what is shown is shifted.
+const VAL_T_STOP = 3000, VAL_YEAR0 = 2001;   // years of a default run; a longer run (the 2006-2025 validation) sets its own end
 type Sel = { type: 'block' | 'port' | 'node' | 'el' | 'instr' | 'pid'; id: string; q?: 'e' | 'f' };
+// a pinned details card: its selection, where it sits in the map panel, and its own trace (sk: the scenario and trace it belongs to)
+type Pin = { key: number; sel: Sel; at: [number, number]; trace?: Trace; busy: boolean; sk: string };
 const fmt = (v: number) => !isFinite(v) ? '–' : Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(3);
 
 // transfer function between two picked flows (POST /api/transfer): an extra flow into the first, the second's current
@@ -183,7 +194,7 @@ interface TF { input: string; output: string; closed: boolean; note: string; w: 
   dc_gain: number; zero: boolean; fit: { order: number; rel_rms_pct: number } | null; verdict?: string;
   poles: { re: number; im: number; cycle_yr: number | null }[]; zeros: { re: number; im: number; cycle_yr: number | null }[]; step: { years: number[]; y: number[] } | null }
 // loop signals of the figure -> the element that carries them
-const INSTR_EL: Record<string, string> = { u: 'B§R', d: 'B§Shock', 'pi*': 'B§Target_CPI', pi: 'B§CPI_filtered', P: 'B§P' };
+const INSTR_EL: Record<string, string> = { u: 'B§R', rpath: 'B§R', d: 'B§Shock', 'pi*': 'B§Target_CPI', pi: 'B§CPI_filtered', P: 'B§P' };
 const SIGNAL_NAME: Record<string, string> = { 'B§R': 'u = policy rate r', 'B§CPI_filtered': 'π (filtered inflation)', 'B§Target_CPI': 'π* (target)', 'B§Shock': 'd (economic shock)', 'B§P': 'price level P' };
 const LOGX = { type: 'log', title: { text: 'frequency (rad/yr)' }, exponentformat: 'power' };
 const cycTxt = (v: number) => v >= 1 ? `${v.toFixed(1)} yr` : v >= 1 / 12 ? `${(v * 12).toFixed(1)} months` : `${(v * 365).toFixed(0)} days`;
@@ -194,7 +205,11 @@ const cycTxt = (v: number) => v >= 1 ? `${v.toFixed(1)} yr` : v >= 1 / 12 ? `${(
 // is clickable: its share of the control effort over the run opens in the details panel; `now` holds each part's
 // value (in %) at the moment shown on the time bar.
 type PidNow = Partial<Record<'e' | 'P' | 'I' | 'D' | 'rstar' | 'sat' | 'smooth' | 'r', number>>;
-function PidFigure({ sc, t, pick, onPart, now, at, active }: { sc?: Scenario; t: Theme; pick: (id: string) => string; onPart: (part: string, ctrl: boolean) => void; now?: PidNow; at?: number; active?: string }) {
+// The gains shown are the settings being edited (live, before a run); ▲ ▼ in each K box step its gain.
+const GAIN_STEP = { kp: 0.01, ki: 0.005, kd: 0.05 } as const;
+type GainKey = keyof typeof GAIN_STEP;
+function PidFigure({ sc, t, pick, onPart, now, at, atLabel, active, onStep, stale }: { sc?: Scenario; t: Theme; pick: (id: string) => string; onPart: (part: string, ctrl: boolean) => void; now?: PidNow; at?: number; atLabel?: string; active?: string;
+  onStep?: (key: GainKey, dir: 1 | -1) => void; stale?: boolean }) {
   const Y = (y: number) => -y * 100, X = (x: number) => x * 100;
   const ink = t.ink, red = '#c0392b', box = { fill: t.panel, stroke: ink, strokeWidth: 1.6 };
   const v = (x: number | undefined) => x == null ? '–' : String(Number(x.toPrecision(3)));
@@ -203,11 +218,18 @@ function PidFigure({ sc, t, pick, onPart, now, at, active }: { sc?: Scenario; t:
   const part = (id: string, node: ReactNode) => <g className={'pid-part' + pick(id) + (active === id ? ' on' : '')} data-pid={id} onClick={e => { e.stopPropagation(); onPart(id, e.ctrlKey || e.metaKey); }}>
     <title>Click: the share of {id === 'e' ? 'the error' : id === 'r' ? 'the policy rate' : 'this part'} in the control effort over the run</title>{node}</g>;
   const arrow = (d: string) => <path d={d} fill="none" stroke={ink} strokeWidth={1.6} markerEnd="url(#pid-ah)"/>;
-  const pidBox = (y: number, main: ReactNode, sub: ReactNode, id: 'P' | 'I' | 'D') => part(id, <>
+  // ▲ ▼ at the right of a K box: step the gain (the click does not open the part's plot)
+  const stepper = (y: number, key: GainKey) => onStep && <g className="pid-step">
+    {([1, -1] as const).map(dir => <g key={dir} data-gainstep={key} onClick={e => { e.stopPropagation(); onStep(key, dir); }}>
+      <title>{dir > 0 ? 'Raise' : 'Lower'} {key === 'kp' ? 'Kp' : key === 'ki' ? 'Ki' : 'Kd'} by {GAIN_STEP[key]}</title>
+      <rect x={X(1.3) - 34} y={Y(y) + (dir > 0 ? -45 : 1)} width={32} height={44} fill="transparent"/>
+      <path d={dir > 0 ? `M${X(1.3) - 30} ${Y(y) - 10} L${X(1.3) - 18} ${Y(y) - 32} L${X(1.3) - 6} ${Y(y) - 10} Z` : `M${X(1.3) - 30} ${Y(y) + 10} L${X(1.3) - 18} ${Y(y) + 32} L${X(1.3) - 6} ${Y(y) + 10} Z`}
+        fill={t.ink2}/></g>)}</g>;
+  const pidBox = (y: number, main: ReactNode, id: 'P' | 'I' | 'D', key: GainKey) => part(id, <>
     <rect x={X(-1.3)} y={Y(y) - 47} width={260} height={94} {...box}/>
-    <text x={0} y={Y(y) - 14} textAnchor="middle" fontSize={25} fill={ink}>{main}</text>
-    <text x={0} y={Y(y) + 12} textAnchor="middle" fontSize={15} fill={t.ink2}>{sub}</text>
-    <text x={0} y={Y(y) + 36} textAnchor="middle" fontSize={16} fontWeight={650} fill={t.ink}>{pct(id)}</text></>);
+    <text x={-14} y={Y(y) - 6} textAnchor="middle" fontSize={25} fill={stale ? '#c0392b' : ink}>{main}</text>
+    <text x={-14} y={Y(y) + 30} textAnchor="middle" fontSize={16} fontWeight={650} fill={t.ink}>{pct(id)}</text>
+    {stepper(y, key)}</>);
   return <g className="pid">
     <defs><marker id="pid-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill={ink}/></marker></defs>
     {part('e', <>{arrow(`M${X(-5.45)} 0 H${X(-2)}`)}<path d={`M${X(-5.45)} -16 H${X(-2)} V16 H${X(-5.45)} Z`} fill="transparent"/>
@@ -215,9 +237,9 @@ function PidFigure({ sc, t, pick, onPart, now, at, active }: { sc?: Scenario; t:
       <text x={X(-4.7)} y={30} fontSize={16} fontWeight={650} fill={ink}>{pct('e')}</text></>)}
     <path d={`M${X(-1.95)} ${Y(1.2)} V${Y(-1.2)}`} stroke={ink} strokeWidth={1.6}/>
     {arrow(`M${X(-1.95)} ${Y(1.2)} H${X(-1.3)}`)}{arrow(`M${X(-1.95)} 0 H${X(-1.3)}`)}{arrow(`M${X(-1.95)} ${Y(-1.2)} H${X(-1.3)}`)}
-    {pidBox(1.2, <>{v(sc?.kp)} · e</>, <>K<tspan fontSize={11} dy={3}>p</tspan><tspan dy={-3}> · e  (K</tspan><tspan fontSize={11} dy={3}>p</tspan><tspan dy={-3}> = {v(sc?.kp)})</tspan></>, 'P')}
-    {pidBox(0, <>{v(sc?.ki)} · ∫ e dσ</>, <>K<tspan fontSize={11} dy={3}>i</tspan><tspan dy={-3}> ∫e dσ · limited ±3 pt · from t₀</tspan></>, 'I')}
-    {pidBox(-1.2, <>{v(sc?.kd)} · ė</>, filt ? <>K<tspan fontSize={11} dy={3}>d</tspan><tspan dy={-3}> ė · filtered τ = {v(sc?.tau_d)} · ±2 pt</tspan></> : <>K<tspan fontSize={11} dy={3}>d</tspan><tspan dy={-3}> · level (netlist) · ±2 pt</tspan></>, 'D')}
+    {pidBox(1.2, <>{v(sc?.kp)} · e</>, 'P', 'kp')}
+    {pidBox(0, <>{v(sc?.ki)} · ∫e</>, 'I', 'ki')}
+    {pidBox(-1.2, <>{v(sc?.kd)} · ė{filt ? '' : ' (raw)'}</>, 'D', 'kd')}
     <path d={`M${X(1.3)} ${Y(1.2)} H${X(2.15)} M${X(1.3)} 0 H${X(2.15)} M${X(1.3)} ${Y(-1.2)} H${X(2.15)} M${X(2.15)} ${Y(1.2)} V${Y(-1.2)}`} stroke={ink} strokeWidth={1.6} fill="none"/>
     {arrow(`M${X(2.15)} 0 H${X(2.95 - 0.31)}`)}
     <circle cx={X(2.95)} cy={0} r={31} {...box}/><text x={X(2.95)} y={9} textAnchor="middle" fontSize={28} fill={ink}>Σ</text>
@@ -233,12 +255,12 @@ function PidFigure({ sc, t, pick, onPart, now, at, active }: { sc?: Scenario; t:
     {arrow(`M${X(5.7)} 0 H${X(6.45)}`)}
     {part('smooth', <>
       <rect x={X(6.45)} y={-37} width={150} height={74} {...box} strokeDasharray="6 4"/>
-      <text x={X(7.2)} y={-2} textAnchor="middle" fontSize={21} fill={ink}>1/(1 + 207 s)</text>
-      <text x={X(7.2)} y={26} textAnchor="middle" fontSize={16} fill={t.ink2}>smoothing R15·C8</text></>)}
+      <text x={X(7.2)} y={8} textAnchor="middle" fontSize={21} fill={ink}>1/(1 + 207 s)</text></>)}
     {part('r', <>{arrow(`M${X(7.95)} 0 H${X(9.15)}`)}<path d={`M${X(7.95)} -16 H${X(9.15)} V16 H${X(7.95)} Z`} fill="transparent"/>
       <text x={X(8.55)} y={-12} textAnchor="middle" fontSize={26} fill={ink}>r</text>
       <text x={X(8.55)} y={32} textAnchor="middle" fontSize={16} fontWeight={650} fill={ink}>{pct('r')}</text></>)}
-    {at != null && now && <text x={X(-5.3)} y={Y(1.62)} fontSize={15} fill={t.ink2}>values at t = {at.toFixed(1)} yr (time bar)</text>}
+    {at != null && now && <text x={X(-5.3)} y={Y(1.62)} fontSize={15} fill={t.ink2}>{atLabel ?? `t = ${at.toFixed(1)} yr`}</text>}
+    {stale && <text x={X(-1.3)} y={Y(1.85)} fontSize={15} fill="#c0392b">changed: run to apply</text>}
   </g>;
 }
 // What each part of the rule is, for the details panel (the series key of /api/controller/parts).
@@ -268,10 +290,16 @@ const MARK_R = 32, MARK_MAX_PX = 10, MARK_MIN_PX = 2;   // radius of the f dot: 
 const DOT_D = 24, DOT_MAX_PX = 6, DOT_MIN_PX = 1.5;    // diameter of a moving dot
 const sized = (du: number, unit: number, maxPx: number) => Math.min(du, maxPx * unit);   // unit: drawing units per pixel
 
-export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, vars, locate, onLoop }: { scenario: unknown; closed: boolean; run?: SavedRun; busy?: boolean; expectSec?: number; vars?: ReactNode; locate?: { key: string; seq: number }; onLoop?: (closed: boolean) => void }) {
+// draft: the settings being edited (the ECB block shows its gains live); onGain: the ▲ ▼ steps in the K boxes
+export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, vars, locate, onLoop, draft, onGain }: { scenario: unknown; closed: boolean; run?: SavedRun; busy?: boolean; expectSec?: number; vars?: ReactNode; locate?: { key: string; seq: number }; onLoop?: (closed: boolean) => void;
+  draft?: Scenario; onGain?: (patch: Partial<Scenario>) => void }) {
   const t = useTheme();
   const KIND = kindColor(t);
   const sc = scenario as Scenario | undefined;
+  const live = draft ?? sc;   // the gains, target and r* shown in the loop: the settings being edited
+  const hasShocks = !!live?.shocks?.length;
+  const gainsStale = !!draft && !!sc && (['kp', 'ki', 'kd', 'r_star', 'target_pct', 'tau_d'] as const).some(k => draft[k] !== sc[k]);
+  const stepGain = (key: GainKey, dir: 1 | -1) => { if (!live || !onGain) return; const v = Math.max(0, +(live[key] + dir * GAIN_STEP[key]).toFixed(4)); onGain({ [key]: v }); };
   const [m, setM] = useState<MapData>();
   const [dash, setDash] = useState<DashVar[]>([]);
   const [vals, setVals] = useState<DashVals>();
@@ -279,6 +307,8 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const [open, setOpen] = useState<string[]>([]);       // every opened block (several agents can be open)
   const [focus, setFocus] = useState<string>();          // the block toggled last: the camera and the breadcrumbs follow it
   const T_END = run ? +((run.scenario.t_stop ?? T_DEFAULT * 120) / 120).toFixed(2) : T_DEFAULT;
+  const calendar = (run?.scenario.t_stop ?? 0) >= VAL_T_STOP, yOff = calendar ? VAL_YEAR0 : 0, ySuf = calendar ? '' : ' yr';
+  const yrTxt = (v: number) => calendar ? (v + yOff).toFixed(1) : `${v.toFixed(1)} yr`;
   const [win, setWin] = useState<[number, number]>([0, T_DEFAULT]);   // time window (years) for the plots and the dashboard
   useEffect(() => { setWin([0, T_END]); setTNow(v => Math.min(v, T_END)); }, [T_END]);
   const [wf, setWf] = useState<WireFlow>();       // currents along the wires of the active run
@@ -293,7 +323,16 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const [tf, setTf] = useState<TF>();
   const [tfBusy, setTfBusy] = useState(false);
   const [tfError, setTfError] = useState('');
-  const [ctrlDrawing, setCtrlDrawing] = useState(false);   // the opened controller: PID figure (default) or the .asc drawing
+  const [ctrlDrawing, setCtrlDrawing] = useState(false);
+  const [busView, setBusView] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // a point on the page -> a point in the map panel (for the cards and the shock preview, which sit where you click or hover)
+  const panelPos = (cx: number, cy: number): [number, number] => { const r = panelRef.current?.getBoundingClientRect(); return r ? [cx - r.left, cy - r.top] : [0, 0]; };
+  const [selAt, setSelAt] = useState<[number, number]>();   // where the details card opens: the click, in map units (else top right)
+  const [pins, setPins] = useState<Pin[]>([]);               // pinned details cards, each with its own trace
+  const pinSeq = useRef(0);
+  const [shockTip, setShockTip] = useState<[number, number]>();
+  const [shockShape, setShockShape] = useState<ShockShape>();   // the economy's cables as drawn (default) or as buses   // the opened controller: PID figure (default) or the .asc drawing
   const [parts, setParts] = useState<Parts>();             // each part of the rule over the run (the opened central bank)
   const tfBox = useRef<HTMLDivElement>(null);
   const [sel, setSel] = useState<Sel>();
@@ -410,18 +449,16 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const pview = useMemo(() => m && rects.Households ? plantView(m, rects, inPlant) : GEO0.VIEW, [m, rects]);
   const geoFor = useCallback((o: string[]) => makeGeo(pview, loopLy(o.includes('Controller')).shift), [pview]);
   const geo = useMemo(() => geoFor(open), [geoFor, open]);
-  const layoutFor = useCallback((o: string[]) => { const g = geoFor(o); return { ly: loopLy(o.includes('Controller')), boxes: o.includes(PLANT)
+  const layoutFor = useCallback((o: string[]) => { const g = geoFor(o); return { ly: loopLy(o.includes('Controller')), outOpen: o.includes('Output'), boxes: o.includes(PLANT)
     ? { [PLANT]: g.P_OPEN, ...Object.fromEntries(Object.entries(rects).filter(([k]) => inPlant(k)).map(([k, r]) => [k, g.mapRect(r)])) } as Record<string, Box>
     : {} as Record<string, Box> }; }, [rects, geoFor]);
   const lay = useMemo(() => layoutFor(open), [layoutFor, open]);
-  const loopLeaf = open.find(o => o === 'Output');   // the inflation measurement opens over a scrim; the central bank opens in place
+  const loopLeaf = undefined as string | undefined;   // no block opens over a scrim any more: ECB, economy and Eurostat open in place
   const boxIn = useCallback((id: string, l: ReturnType<typeof layoutFor>, po: boolean): Box => {
-    if (id === 'Target setting') return TARGET;
     if (id === 'Controller') return l.ly.ctrl;
-    if (id === 'Rate path') return l.ly.rate;
     const P = po ? (l.boxes[PLANT] ?? l.ly.pClosed) : l.ly.pClosed;
     if (id === PLANT) return P;
-    if (id === 'Output') return outputBox(P);
+    if (id === 'Output') return outputBox(P, l.outOpen);
     return l.boxes[id] ?? { x: 0, y: 0, w: 10, h: 10 };
   }, []);
   const boxOf = useCallback((id: string) => boxIn(id, lay, plantOpen), [boxIn, lay, plantOpen]);
@@ -440,7 +477,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   // the dashed region around controller, rate path and plant, and the feedback line below it
   // the region around central bank, rate path and economy (no longer drawn; it sets where the feedback line runs)
   const regionOf = (p: Box, ly: LoopLy): Box => { const y1 = Math.min(ly.ctrl.y, p.y) - 60, y2 = Math.max(ly.rate.y + ly.rate.h, p.y + p.h) + 80; return { x: ly.ctrl.x - 40, y: y1, w: p.x + p.w + 40 - (ly.ctrl.x - 40), h: y2 - y1 }; };
-  const loopView = (p: Box, ly: LoopLy): Box => { const r = regionOf(p, ly), o = outputBox(p); return { x: TARGET.x - 20, y: r.y - 230, w: o.x + o.w + 40 - TARGET.x, h: r.h + 400 }; };
+  const loopView = (p: Box, ly: LoopLy, outOpen = false): Box => { const r = regionOf(p, ly), o = outputBox(p, outOpen), y1 = Math.min(r.y - 230, o.y - 60), y2 = Math.max(r.y + r.h + 170, o.y + o.h + 170); return { x: TGT_X - 80, y: y1, w: o.x + o.w + 40 - (TGT_X - 80), h: y2 - y1 }; };
 
   // ---------------------------------------------------------------- camera
   const view = useCallback((b: Box, k = 0.06): VB => {
@@ -486,20 +523,17 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     const l = layoutFor(o), po = o.includes(PLANT);
     if (id === 'Controller') {   // the opened central bank with its neighbours: mandate, Σ, rate path and the switch
       const c = l.ly.ctrl, r = l.ly.rate;
-      return { x: TARGET.x - 20, y: c.y - 40, w: l.ly.switchX + 160 - TARGET.x, h: r.y + r.h + 60 - (c.y - 40) };
+      return { x: TGT_X - 80, y: c.y - 40, w: l.ly.switchX + 160 - (TGT_X - 80), h: r.y + r.h + 60 - (c.y - 40) };
     }
-    if (!id) return loopView(boxIn(PLANT, l, po), l.ly);
-    if (id === PLANT) return loopView(boxIn(PLANT, l, po), l.ly);
+    if (!id || id === PLANT || id === 'Output') return loopView(boxIn(PLANT, l, po), l.ly, l.outOpen);
     if (!inPlant(id) && !CHILDREN[id]) return expanded(id);
     return boxIn(id, l, po);
   };
   function toggle(id: string) {
-    if (id === 'Target setting' || id === 'Rate path') { setSel({ type: 'block', id }); return; }
     let next: string[], f: string | undefined;
     if (open.includes(id)) { next = open.filter(o => o !== id && !within(id, o)); f = PARENT[id]; }
     else {
       next = [...open, ...pathTo(id).filter(x => !open.includes(x))];
-      if (id === 'Controller' || id === 'Output') next = next.filter(o => o === id || (o !== 'Controller' && o !== 'Output'));
       f = id;
     }
     setOpen(next); setFocus(f); setSel(undefined);
@@ -514,7 +548,14 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     setWhole(on); setSel(undefined); cancelAnimationFrame(anim.current);
     if (on && m) { const b = m.bounds; setVb([b[0], b[1], b[2] - b[0], b[3] - b[1]]); } else setVb(view(focusBoxOf(focus, open), 0.03));
   }
-  useEffect(() => { if (m) setVb(view(loopView(P_CLOSED, loopLy(false)), 0.04)); }, [m]);   // start: the feedback loop
+  useEffect(() => {   // start: the feedback loop, or the blocks named in ?open=Plant,Banks (a link to a view)
+    if (!m) return;
+    const want = (new URLSearchParams(window.location.search).get('open') ?? '').split(',').map(x => x.trim()).filter(x => LOOP.includes(x) || inPlant(x));
+    if (!want.length) { setVb(view(loopView(P_CLOSED, loopLy(false)), 0.04)); return; }
+    const next = [...new Set(want.flatMap(pathTo))], f = want[want.length - 1];
+    setOpen(next); setFocus(f); setVb(view(focusBoxOf(f, next), 0.04));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m]);
 
   // ---------------------------------------------------------------- the plant as drawn
   // Visible plant boxes that are closed cover their part of the circuit. Port marks sit where a wire crosses the edge
@@ -582,20 +623,82 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     const flags = m.flags.filter(f => shown(f.x, f.y));
     const texts = m.texts.filter(x => shown(x.x, x.y) && !rects[x.text.trim()]);
     const ports = findPorts(wires, shownPlant);
-    return { wires, els, flags, texts, ports, hub };
-  }, [m, plantOpen, shownBlocks, open, rects, findPorts]);
+    if (!busView) return { wires, els, flags, texts, ports, hub, buses: null, clipped: new Set<number>() };
+    // ---- buses: keep the circuit inside the boxes, drop the cables between them, add a bus per quantity
+    const boxR = shownPlant.map(id => rects[id]).filter(Boolean);
+    const inBox = (x: number, y: number) => boxR.filter(r => x >= r.x1 - 1 && x <= r.x2 + 1 && y >= r.y1 - 1 && y <= r.y2 + 1)
+      .sort((a, b) => (a.x2 - a.x1) * (a.y2 - a.y1) - (b.x2 - b.x1) * (b.y2 - b.y1))[0];
+    const clipped = new Set<number>();
+    const bw = wires.flatMap(x => {
+      const a = inBox(x.w[0], x.w[1]), b = inBox(x.w[2], x.w[3]);
+      const holds = (o: R4, i: R4) => o.x1 <= i.x1 && o.y1 <= i.y1 && o.x2 >= i.x2 && o.y2 >= i.y2;
+      if (a && b) return a === b || holds(a, b) || holds(b, a) ? [x] : [];   // a cable from one agent into another: the bus carries it
+      if (!a && !b) return [];
+      const r = (a ?? b)!, cut = crossings([x.w[0], x.w[1]], [x.w[2], x.w[3]], r)[0];
+      if (!cut) return [];   // starts on the box edge: nothing of it lies inside
+      clipped.add(x.i);
+      return [{ ...x, w: a ? [x.w[0], x.w[1], cut[0], cut[1]] : [cut[0], cut[1], x.w[2], x.w[3]] }];
+    });
+    const keep = (x: number, y: number) => !!inBox(x, y);
+    // where the buses run: in the gap between the upper and the lower row of agents (else below them all)
+    const top = (CHILDREN[PLANT] ?? []).map(id => rects[id]).filter(Boolean);
+    const cy = top.map(r => (r.y1 + r.y2) / 2), thr = (Math.min(...cy) + Math.max(...cy)) / 2;
+    const up = top.filter(r => (r.y1 + r.y2) / 2 < thr), lo = top.filter(r => (r.y1 + r.y2) / 2 >= thr);
+    let g0 = Math.max(...up.map(r => r.y2)), g1 = Math.min(...lo.map(r => r.y1));
+    if (!(g1 - g0 > 120)) { g0 = Math.max(...top.map(r => r.y2)) + 60; g1 = g0 + 300; }
+    const busY: Record<Quantity, number> = Object.fromEntries(BUS_ORDER.map((q, k) => [q, g0 + (g1 - g0) * (k + 1) / (BUS_ORDER.length + 1)])) as Record<Quantity, number>;
+    const goodsN = new Set(m.flows.filter(f => GOODS_FLOWS.has(f.ref)).map(f => f.node));
+    const qOf = (node: string): Quantity => goodsN.has(node) ? 'goods' : 'money';
+    const fN = new Set([...m.flows.map(f => f.node), ...m.elements.filter(e => !e.sector).flatMap(e => e.nodes).filter(n => n !== '0' && !/^NC_/i.test(n))]);
+    const isFlowNode = (n: string) => fN.has(n);
+    const stubs = ports.filter(pt => !pt.ground && isFlowNode(pt.node)).map(pt => {
+      const r = rects[pt.box], q = qOf(pt.node), y = busY[q];
+      const side = Math.abs(pt.x - r.x1) < 1 ? 'L' : Math.abs(pt.x - r.x2) < 1 ? 'R' : Math.abs(pt.y - r.y1) < 1 ? 'T' : 'B';
+      const down = r.y2 <= y || r.y1 < y && (r.y1 + r.y2) / 2 < y;
+      // ports of one quantity on one box edge share their drop line to the bus (one line per quantity and edge)
+      const off = BUS_OFF + BUS_ORDER.indexOf(q) * BUS_STAGGER;
+      let pts: number[][];
+      if ((side === 'B' && down) || (side === 'T' && !down)) pts = [[pt.x, pt.y], [pt.x, y]];
+      else if (side === 'L' || side === 'R') { const ox = side === 'L' ? r.x1 - off : r.x2 + off; pts = [[pt.x, pt.y], [ox, pt.y], [ox, y]]; }
+      else {   // the far edge: out, round the nearer side, then to the bus
+        const oy = side === 'T' ? r.y1 - off : r.y2 + off, sx = pt.x - r.x1 < r.x2 - pt.x ? r.x1 - off : r.x2 + off;
+        pts = [[pt.x, pt.y], [pt.x, oy], [sx, oy], [sx, y]];
+      }
+      return { q, pts, name: pt.name, box: pt.box };
+    });
+    const buses = BUS_ORDER.map(q => {
+      const xs = stubs.filter(st => st.q === q).map(st => st.pts[st.pts.length - 1][0]);
+      return xs.length ? { q, y: busY[q], x1: Math.min(...xs) - 200, x2: Math.max(...xs) + 120, flows: [...new Set(stubs.filter(st => st.q === q).map(st => st.name))] } : null;
+    }).filter((b): b is { q: Quantity; y: number; x1: number; x2: number; flows: string[] } => !!b);
+    return { wires: bw, els: els.filter(e => keep((e.pins[0][0] + e.pins[1][0]) / 2, (e.pins[0][1] + e.pins[1][1]) / 2)), flags: flags.filter(f => keep(f.x, f.y)),
+      texts: texts.filter(x => keep(x.x, x.y)), ports, hub, buses: { bars: buses, stubs }, clipped };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m, plantOpen, shownBlocks, open, rects, findPorts, busView]);
 
   // what to plot: nothing until a port, an element, the input u or a dashboard tile is clicked
   // a port (box|node) or a wire's node: e is the node voltage, f the current of the box's flow element on that node
-  const portSel = sel?.type === 'port' || sel?.type === 'node' ? (() => {
-    const [box, node] = sel.type === 'port' ? sel.id.split('|') : [undefined, sel.id];
+  const portOf = (x?: Sel) => x?.type === 'port' || x?.type === 'node' ? (() => {
+    const [box, node] = x.type === 'port' ? x.id.split('|') : [undefined, x.id];
     const onNode = (m?.elements ?? []).filter(e => e.nodes.includes(node));
     const inBox = (e: El) => !!box && (e.sector === box || (!!e.sector && within(box, e.sector)));
     const carriers = onNode.filter(e => (box ? inBox(e) : true) && ['inductor', 'behavioural current', 'current source'].includes(e.kind));
     return { box, node, onNode, carriers };
   })() : undefined;
-  const traceOf = portSel ? (portSel.node === '0' ? undefined : sel?.q === 'f' && portSel.carriers[0] ? portSel.carriers[0].name : `V(${portSel.node})`)
-    : sel?.type === 'el' ? sel.id : sel?.type === 'instr' ? 'B§R' : undefined;
+  const traceKey = (x?: Sel) => { const ps = portOf(x); return ps ? (ps.node === '0' ? undefined : x?.q === 'f' && ps.carriers[0] ? ps.carriers[0].name : `V(${ps.node})`)
+    : x?.type === 'el' ? x.id : x?.type === 'instr' ? 'B§R' : undefined; };
+  const traceOf = traceKey(sel);
+  // the pinned cards' traces: fetched when a card is pinned or changed, and again for a new run
+  const pinsKey = pins.map(q => `${q.key}:${traceKey(q.sel) ?? ''}`).join('|');
+  useEffect(() => {
+    for (const q of pins) {
+      const tk = traceKey(q.sel), want = `${scenarioKey}|${tk ?? ''}`;
+      if (!tk || q.sk === want) continue;
+      setPins(ps => ps.map(o => o.key === q.key ? { ...o, busy: true, sk: want } : o));
+      api<Trace>('/trace', { scenario, element: tk }).then(r => setPins(ps => ps.map(o => o.key === q.key && o.sk === want ? { ...o, trace: r, busy: false } : o)))
+        .catch(() => setPins(ps => ps.map(o => o.key === q.key && o.sk === want ? { ...o, trace: undefined, busy: false } : o)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinsKey, scenarioKey]);
   useEffect(() => {
     if (!traceOf) { setTrace(undefined); return; }
     let live = true; setTrace(undefined); setTraceBusy(true);
@@ -640,9 +743,18 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
         setPulse({ x: b.x + b.w / 2, y: b.y + b.h / 2, r: Math.max(b.w, b.h) / 2 + 24, seq: locate.seq, label });
       }
     }
-    setSel({ type: 'el', id: el.name });
+    setSel({ type: 'el', id: el.name }); setSelAt(undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locate?.seq, m]);
+  const shockKey = JSON.stringify([live?.shocks, live?.shock_vintage, live?.shock_smooth, live?.t_stop]);
+  useEffect(() => {   // the shapes of the loaded shocks, for the preview on the shock arrow
+    if (!hasShocks || !live) { setShockShape(undefined); return; }
+    let ok = true;
+    api<ShockShape>('/shocks/shape', { shocks: live.shocks, shock_vintage: live.shock_vintage ?? 'wp2200', shock_smooth: live.shock_smooth ?? 5, t_stop: live.t_stop ?? 1600 })
+      .then(r => { if (ok) setShockShape(r); }).catch(() => { if (ok) setShockShape(undefined); });
+    return () => { ok = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shockKey]);
   useEffect(() => { if (!pulse) return; const id = window.setTimeout(() => setPulse(undefined), 4500); return () => window.clearTimeout(id); }, [pulse]);
 
   if (error) return <p className="notice bad">{error}</p>;
@@ -652,11 +764,12 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const colorOf = (id: string) => id === 'Banks' ? sectorColor(t, 'Wholesale banks') : id === 'NFC' ? sectorColor(t, 'Domestic goods producers') : sectorColor(t, id);
   const goodsNodes = new Set(m.flows.filter(f => GOODS_FLOWS.has(f.ref)).map(f => f.node));
   const flowColor = (node: string) => goodsNodes.has(node) ? t.goods : t.money;
+  const busColor = (q: Quantity) => q === 'goods' ? t.goods : t.money;
   // the nodes drawn as a flow: those of the flows between agents, and those of the elements drawn outside every box
   // (B_coup_bank, Forein_Cons, C_NFA, R14: they carry money between the agents' boxes)
   const flowNodes = new Set([...m.flows.map(f => f.node), ...m.elements.filter(e => !e.sector).flatMap(e => e.nodes).filter(n => n !== '0' && !/^NC_/i.test(n))]);
   const isFlow = (node: string | null | undefined) => !!node && flowNodes.has(node);
-  const loopStyle = (id: string) => id === 'Target setting' ? FIG.target : id === 'Controller' ? FIG.ctrl : id === 'Rate path' ? FIG.path : id === PLANT ? FIG.plant : id === 'Output' ? FIG.output : null;
+  const loopStyle = (id: string) => id === 'Controller' ? FIG.ctrl : id === PLANT ? FIG.plant : id === 'Output' ? FIG.output : null;
   const pathD = (q: number[][]) => 'M' + q.map(p => p.join(' ')).join(' L');
 
   // ---------------------------------------------------------------- flow and effort marks at the box edges
@@ -734,11 +847,11 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     const isOpen = open.includes(id), leaf = !CHILDREN[id], b = isOpen && id === loopLeaf ? expanded(id) : boxOf(id);
     const fig = loopStyle(id), c = fig ? fig.stroke : colorOf(id);
     const selected = sel?.type === 'block' && sel.id === id, hl = hover === id, big = !!fig;
-    const offLoop = (id === 'Controller' && !closed) || (id === 'Rate path' && closed);
+    const offLoop = id === 'Controller' && !closed;
     const plantBox = inPlant(id), bar = barAt[id];
     const fill = fig ? (isOpen ? withAlpha(fig.fill, 0.18) : fig.fill) : isOpen ? 'none' : mix(t.panel, c, 0.16);
     const title = TITLE[id];
-    const hasBar = !!fig && !isOpen && id !== 'Target setting' && id !== 'Rate path', barH = hasBar ? FIG_BAR : 0;   // the blocks with a +
+    const hasBar = !!fig && !isOpen, barH = hasBar ? FIG_BAR : 0;   // the blocks with a +
     const dr = drawingOf(id), r = dr ? rects[dr] : undefined;
     let innerSvg: ReactNode = null;
     if (isOpen && id === 'Controller' && !ctrlDrawing) {   // the central bank's rule as a classic PID, in place on the loop
@@ -749,22 +862,22 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
       innerSvg = <>
         <rect x={b.x + 1} y={b.y + HEAD} width={b.w - 2} height={b.h - HEAD - 1} style={{ fill: mix(t.panel, FIG.ctrl.fill, 0.67), stroke: 'none' }}/>
         <svg x={b.x} y={YC + PID.y0 * PID.s} width={PID.w * PID.s} height={PID.h * PID.s} viewBox={PID_VB} className="inner-circuit pid-svg">
-          <PidFigure sc={sc} t={t} pick={pidPick} now={now} at={now ? tNow : undefined} active={sel?.type === 'pid' ? sel.id : undefined} onPart={(part, ctrl) => {
+          <PidFigure sc={live} t={t} pick={pidPick} now={now} at={now ? tNow : undefined} atLabel={calendar ? `${(tNow + yOff).toFixed(1)}` : undefined} active={sel?.type === 'pid' ? sel.id : undefined} onStep={onGain ? stepGain : undefined} stale={gainsStale} onPart={(part, ctrl) => {
             if (ctrl) { if (part === 'r' || part === 'e') addPick(part === 'r' ? 'B§R' : 'B§CPI_filtered'); return; }
             setSel({ type: 'pid', id: part });
           }}/>
         </svg>
-        <text x={b.x + 16} y={b.y + b.h - 36} fontSize={15} style={{ fill: t.ink2 }}>The rule B_PI of your drawing: r = smoothing of max(r̲, r* + Kp·e + Ki·∫e + Kd·ė). Click a part for its share of the control effort; ctrl-click e or r to pick it.</text>
-        <text x={b.x + 16} y={b.y + b.h - 13} fontSize={15} className="link-txt" data-ctrlview="1">Show the LTspice drawing of the Central Bank instead</text>
+        <text x={b.x + 16} y={b.y + b.h - 13} fontSize={15} className="link-txt" data-ctrlview="1">LTspice drawing</text>
       </>;
     } else if (isOpen && r && leaf && !plantBox) {   // controller / output: their circuit fitted in the grown block
       const vw = r.x2 - r.x1 + 80, vh = r.y2 - r.y1 + 80, iw = b.w - 12, ih = b.h - HEAD - 8, k = Math.max(vw / iw, vh / ih);
-      innerSvg = <><svg x={b.x + 6} y={b.y + HEAD + 2} width={iw} height={ih - (id === 'Controller' ? 26 : 0)} viewBox={`${r.x1 - 40} ${r.y1 - 40} ${vw} ${vh}`} preserveAspectRatio="xMidYMid meet" className="inner-circuit">{circuit(dr!, k)}</svg>
-        {id === 'Controller' && <text x={b.x + 16} y={b.y + b.h - 14} fontSize={15} className="link-txt" data-ctrlview="1">Show the controller as a PID diagram</text>}</>;
+      innerSvg = <><svg x={b.x + 6} y={b.y + HEAD + 2} width={iw} height={ih - (id === 'Controller' ? 26 : 0)} viewBox={`${r.x1 - 40} ${r.y1 - 40} ${vw} ${vh}`} preserveAspectRatio="xMidYMid meet" className="inner-circuit">
+        {bbOp(BB / (k * px)) > 0 && <rect x={r.x1 - 40} y={r.y1 - 40} width={vw} height={vh} fill="url(#breadboard)" opacity={bbOp(BB / (k * px))} pointerEvents="none"/>}{circuit(dr!, k)}</svg>
+        {id === 'Controller' && <text x={b.x + 16} y={b.y + b.h - 14} fontSize={15} className="link-txt" data-ctrlview="1">PID diagram</text>}</>;
     }
     return <g key={id} className={'blk' + (isOpen ? ' open' : '') + (selected ? ' sel' : '') + (hl ? ' focus' : '') + (fig ? ' fig' : '') + (offLoop ? ' offloop' : '')} data-block={id}
       onPointerEnter={() => setHover(id)} onPointerLeave={() => setHover(h => h === id ? undefined : h)}>
-      <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={big ? 4 : 6} className={plantBox && isOpen ? 'see-through' : undefined} style={{ fill, stroke: c, strokeWidth: selected ? 2.6 : 1.4, strokeDasharray: offLoop ? '8 6' : plantBox && isOpen ? '10 6' : undefined }}/>
+      <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={big ? 4 : 6} className={plantBox && isOpen ? 'see-through' : undefined} style={{ fill, stroke: c, strokeWidth: selected ? 2.6 : 1.4, strokeDasharray: offLoop ? '8 6' : undefined }}/>
       {plantBox ? bar && <>
         <path d={`M${b.x} ${b.y} V${b.y - bar.h + 5} Q${b.x} ${b.y - bar.h} ${b.x + 5} ${b.y - bar.h} H${b.x + bar.w - 5} Q${b.x + bar.w} ${b.y - bar.h} ${b.x + bar.w} ${b.y - bar.h + 5} V${b.y} Z`}
           className="plant-bar" style={{ fill: mix(t.panel, c, 0.32), stroke: c, strokeWidth: selected ? 2.2 : 1.2 }}/>
@@ -773,17 +886,16 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
         {hasBar && <>
           <path d={`M${b.x} ${b.y + FIG_BAR} V${b.y + 4} Q${b.x} ${b.y} ${b.x + 4} ${b.y} H${b.x + b.w - 4} Q${b.x + b.w} ${b.y} ${b.x + b.w} ${b.y + 4} V${b.y + FIG_BAR} Z`}
             className="plant-bar" style={{ fill: mix(fig.fill, fig.stroke, 0.55), stroke: c, strokeWidth: selected ? 2.2 : 1.2 }}/>
-          {INFO[id] && <text x={b.x + 10} y={b.y + FIG_BAR / 2} dominantBaseline="central" fontSize={15} className="blk-title">{INFO[id].role}</text>}
         </>}
         <text x={b.x + b.w / 2} y={b.y + barH + (b.h - barH) / 2 - 8} textAnchor="middle" fontSize={Math.min(27, (b.w - 24) / (title[0].length * 0.56))} className="fig-title">{title[0]}</text>
-        <text x={b.x + b.w / 2} y={b.y + barH + (b.h - barH) / 2 + 22} textAnchor="middle" fontSize={id === PLANT ? 17 : 19} style={{ fill: fig.sub }}>{offLoop ? (id === 'Controller' ? '(ECB) · out of the loop' : '(given) · not used') : title[1]}</text>
+        <text x={b.x + b.w / 2} y={b.y + barH + (b.h - barH) / 2 + 22} textAnchor="middle" fontSize={id === PLANT ? 17 : 19} style={{ fill: fig.sub }}>{offLoop ? 'out of the loop' : id === 'Controller' && live ? `Kp ${+live.kp.toFixed(3)} · Ki ${+live.ki.toFixed(3)} · Kd ${+live.kd.toFixed(2)}` : title[1]}</text>
       </> : <>
         <path d={`M${b.x} ${b.y + HEAD} V${b.y + 6} Q${b.x} ${b.y} ${b.x + 6} ${b.y} H${b.x + b.w - 6} Q${b.x + b.w} ${b.y} ${b.x + b.w} ${b.y + 6} V${b.y + HEAD} Z`} style={{ fill: fig ? fig.fill : withAlpha(c, 0.3), stroke: c, strokeWidth: 1.2 }}/>
         <text x={b.x + 12} y={b.y + HEAD / 2} dominantBaseline="central" fontSize={Math.min(Math.max(13 * px, 15), HEAD * 0.62)} className="blk-title">{title ? `${title[0]} ${title[1]}` : id}</text>
         {INFO[id] && !isOpen && b.h > HEAD + 30 && <text x={b.x + 12} y={b.y + HEAD + 24} fontSize={Math.min(Math.max(11 * px, 12), 22)} className="blk-sub">{INFO[id].role}</text>}
       </>}
       {innerSvg}
-      {id !== 'Target setting' && id !== 'Rate path' && <g className="blk-toggle" data-toggle={id} transform={plantBox && bar ? `translate(${b.x + bar.w - bar.h / 2} ${b.y - bar.h / 2}) scale(${bar.h * 0.6 / 20})` : `translate(${b.x + b.w - 20} ${b.y + (hasBar ? FIG_BAR / 2 : fig && !isOpen ? 20 : HEAD / 2)})`}>
+      {<g className="blk-toggle" data-toggle={id} transform={plantBox && bar ? `translate(${b.x + bar.w - bar.h / 2} ${b.y - bar.h / 2}) scale(${bar.h * 0.6 / 20})` : `translate(${b.x + b.w - 20} ${b.y + (hasBar ? FIG_BAR / 2 : fig && !isOpen ? 20 : HEAD / 2)})`}>
         <rect x={-10} y={-10} width={20} height={20} rx={3} strokeWidth={1.3}/><path d={'M-5 0 H5' + (isOpen ? '' : ' M0 -5 V5')} strokeWidth={2}/>
         <title>{isOpen ? `Close ${disp(id)}` : `Open ${disp(id)}`}</title></g>}
     </g>;
@@ -791,10 +903,13 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
 
   // ---------------------------------------------------------------- the loop of the figure (open or closed)
   const LY = lay.ly, CB = LY.ctrl, RB = LY.rate, P = boxOf(PLANT), O = boxOf('Output'), RG = regionOf(P, LY);
-  const yc = YC, yr = RB.y + RB.h / 2, fbY = RG.y + RG.h + 70;
+  const yc = YC, yr = RB.y + RB.h / 2, fbY = Math.max(RG.y + RG.h, O.y + O.h) + 70;
   const dx = P.x + P.w / 2, sw = { a: [LY.switchX - 22, yc], b: [LY.switchX - 22, yc + 46], p: [LY.switchX + 22, yc] };
   // a loop signal's letter in a dot on its line, as the flows' names are in dots on the economy's wires
   const sym = (x: number, y: number, s: string, red = false) => <g className={'sigdot' + (red ? ' red' : '')}><circle cx={x} cy={y} r={17}/><text x={x} y={y + 1}>{s}</text></g>;
+  // a source on the loop as a bullet (the target π*, the open-loop rate path): a filled dot with its symbol, its value below
+  const bullet = (x: number, y: number, s: string, value: string, off = false) => <g className={'loop-bullet' + (off ? ' off' : '')}>
+    <circle cx={x} cy={y} r={24}/><text x={x} y={y + 1} className="lb-sym">{s}</text><text x={x} y={y + 48} className="lb-val">{value}</text></g>;
   const loopTip = closed ? 'Loop closed: click to open it (the rate follows the given path)' : 'Loop open: click to close it (the central bank’s rule sets the rate)';
   const on = (live: boolean) => live ? '' : ' off';
   const L = (d: string, cls = '') => <path d={d} className={'figline' + cls} markerEnd="url(#fig-ah)"/>;
@@ -808,14 +923,108 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const imported = dash.filter(d => !d.constant);   // the fixed ones are in the Changeable model variables panel
   const groups = [...new Set(imported.map(d => d.group))];
   // the time window applied to a trace (charts) and to the dashboard series
-  const inWin = (years: number[], values: number[]) => { const x: number[] = [], y: number[] = []; years.forEach((v, i) => { if (v >= win[0] - 1e-9 && v <= win[1] + 1e-9) { x.push(v); y.push(values[i]); } }); return { x, y }; };
+  const inWin = (years: number[], values: number[]) => { const x: number[] = [], y: number[] = []; years.forEach((v, i) => { if (v >= win[0] - 1e-9 && v <= win[1] + 1e-9) { x.push(v + yOff); y.push(values[i]); } }); return { x, y }; };
   const wTrace = trace ? inWin(trace.years, trace.values) : undefined;
-  const nowMark = wf && tNow >= win[0] && tNow <= win[1] ? [{ x: tNow, label: ` t = ${tNow.toFixed(1)}` }] : [];
-  const nowAt = nowMark.length ? tNow : undefined;   // the charts here replay with the time bar: grey ahead, colour up to it
+  const nowMark = wf && tNow >= win[0] && tNow <= win[1] ? [{ x: tNow + yOff, label: calendar ? ` ${(tNow + yOff).toFixed(1)}` : ` t = ${tNow.toFixed(1)}` }] : [];
+  const nowAt = nowMark.length ? tNow + yOff : undefined;   // the charts here replay with the time bar: grey ahead, colour up to it
   const at = (ys: number[], v: number) => { const yrs = vals!.years; let i = yrs.findIndex(t2 => t2 >= v - 1e-9); if (i < 0) i = yrs.length - 1; return ys[i]; };
 
+  // the details of a selection (a port, node, element, PID part, u or block): the live card and every pinned card
+  function detail(s: Sel, tr: Trace | undefined, busy: boolean, set: (x: Sel | undefined) => void) {
+    const ps = portOf(s), el = s.type === 'el' ? m!.elements.find(e => e.name === s.id) : undefined, selBlock = s.type === 'block' ? s.id : undefined;
+    const wTr = tr ? inWin(tr.years, tr.values) : undefined;
+    return <>
+        {ps ? <>
+          <h3>{ps.box ? `${ps.box} · port on ${ps.node}` : `Node ${ps.node}`}</h3>
+          {ps.node === '0' ? <p className="small">The return (ground) of the port pairs: every flow returns through it.</p> : <>
+            <div className="segmented small-seg qpick" role="group" aria-label="Quantity">
+              <button className={s.q === 'f' ? 'active' : ''} disabled={!ps.carriers.length} onClick={() => set({ ...s, q: 'f' })}>f: flow</button>
+              <button className={s.q !== 'f' ? 'active' : ''} onClick={() => set({ ...s, q: 'e' })}>e: effort</button>
+            </div>
+            <p className="muted small">{s.q === 'f' && ps.carriers[0]
+              ? <>The flow through the port: the current through <code>{ps.carriers[0].name}</code>{ps.carriers.length > 1 ? ` (and ${ps.carriers.length - 1} more on this node)` : ''}.</>
+              : <>The effort: the voltage of node <code>{ps.node}</code> against ground.</>}</p>
+            {busy ? <p className="muted note">Simulating the current scenario…</p>
+              : tr ? <Chart xSuffix={ySuf} title={tr.trace} unit={s.q === 'f' ? 'flow per time unit' : 'effort (node voltage)'} height={150} markers={nowMark} now={nowAt} lines={[{ name: tr.trace, x: wTr!.x, y: wTr!.y, color: isFlow(ps.node) ? flowColor(ps.node) : t.ink2 }]}/>
+              : <p className="muted note">No tr.</p>}
+            <h3 className="mt">On this node</h3>
+            <ul className="conn">{ps.onNode.map(e => <li key={e.name}><button className="link-btn" onClick={() => set({ type: 'el', id: e.name })}>{e.ref}</button>
+              <small className="muted"> {e.kind}{e.sector ? ` · ${blockOfDrawing(e.sector)}` : ''}</small></li>)}</ul>
+          </>}
+        </> : s.type === 'pid' ? (() => {
+          const info = PID_PART[s.id] ?? PID_PART.P;
+          if (!parts) return <><h3>{info.title}</h3><p className="small">{info.about}</p><p className="muted note">{run ? 'Loading the parts of the rule…' : 'Run a simulation first.'}</p></>;
+          const x = parts.years, S = parts.series, w = (k: string) => inWin(x, S[k]);
+          const grey = t.muted, hi = t.rate;
+          const lines = s.id === 'r' || s.id === 'smooth'
+            ? [{ name: 'rule output (before smoothing)', ...w('rule'), color: s.id === 'smooth' ? grey : grey, width: 1.6 }, { name: 'policy rate r', ...w('r'), color: hi, width: 2.6 }]
+            : s.id === 'e' ? [{ name: 'error e', ...w('e'), color: hi, width: 2.6 }]
+            : (['r_star', 'P', 'I', 'D', 'elb'] as const).filter(k => k !== 'elb' || s.id === 'sat' || S.elb.some(v => Math.abs(v) > 1e-6))
+                .map(k => ({ name: { r_star: 'r*', P: 'P', I: 'I', D: 'D', elb: 'lower bound' }[k], ...w(k), color: k === info.key ? hi : grey, width: k === info.key ? 2.8 : 1.3 }));
+          const sv = S[info.key], at = Math.min(x.length - 1, Math.max(0, Math.round(tNow / (x[1] - x[0])))), endV = sv[sv.length - 1];
+          const share = s.id === 'P' || s.id === 'I' || s.id === 'D' || s.id === 'rstar' || s.id === 'sat';
+          return <>
+            <h3>{info.title}</h3>
+            <p className="small">{info.about}</p>
+            {!parts.closed && share && <p className="notice warn small">Open loop: the rate follows the given path, so these parts are what the rule would ask, not what the economy gets.</p>}
+            <p className="small"><b>{sv[at] >= 0 ? '+' : '−'}{Math.abs(sv[at]).toFixed(3)} %</b> at {yrTxt(tNow)} · <b>{endV >= 0 ? '+' : '−'}{Math.abs(endV).toFixed(3)} %</b> at the end{share ? ` · rule output at the end ${S.rule[S.rule.length - 1].toFixed(3)} %` : ''}</p>
+            <Chart xSuffix={ySuf} title={share ? 'Share of the control effort (%)' : info.title} unit="%" height={160} markers={nowMark} now={nowAt} lines={lines} hoverFormat=".3f"/>
+            {share && <p className="muted note">r* + P + I + D (+ the lower bound) is the rule’s output; each part is its own source in the run netlist (B§PI_P, B§PI_I, B§PI_Dterm), so these are simulated values.</p>}
+          </>;
+        })() : s.type === 'instr' ? <>
+          <h3>u: the policy rate r</h3>
+          <p className="muted small">The input of the Eurozone economy, <code>B§R</code>: {closed ? 'set by the ECB (closed loop).' : 'the given rate path (open loop).'}</p>
+          {busy ? <p className="muted note">Simulating…</p> : tr ? <Chart xSuffix={ySuf} title={tr.trace} unit="rate" height={150} markers={nowMark} now={nowAt} lines={[{ name: 'u = r', x: wTr!.x, y: wTr!.y, color: FIG.ctrl.stroke }]}/> : null}
+        </> : el ? <>
+          <h3>{el.ref}</h3>
+          <p className="muted small">{el.kind}{el.sector ? ` · ${disp(blockOfDrawing(el.sector))}` : ' · imported variable'} · <code>{el.name}</code></p>
+          {el.nodes.length > 0 && <p className="small">Nodes: <code>{el.nodes.join(' → ')}</code></p>}
+          <pre className="expr">{el.expr || '—'}</pre>
+          {dashOf(el.name)?.readers.length ? <p className="small">Read by: {dashOf(el.name)!.readers.map(r => `${r.ref}${r.sector ? ` (${blockOfDrawing(r.sector)})` : ''}`).join(', ')}</p> : null}
+          {busy ? <p className="muted note">Simulating the current scenario for this tr…</p>
+            : tr ? <Chart xSuffix={ySuf} title={tr.trace} unit={el.kind === 'inductor' || el.kind.includes('current') ? 'current (flow)' : 'value'} height={150} markers={nowMark} now={nowAt}
+                lines={[{ name: tr.trace, x: wTr!.x, y: wTr!.y, color: KIND[el.kind] ?? t.inflation }]}/>
+            : <p className="muted note">No tr for this element.</p>}
+        </> : selBlock ? <>
+          <h3>{TITLE[selBlock] ? `${TITLE[selBlock][0]} ${TITLE[selBlock][1]}` : selBlock}</h3>
+          {INFO[selBlock] && <><p className="muted small">{INFO[selBlock].role}</p><p className="small">{INFO[selBlock].about}</p></>}
+          {INFO[selBlock]?.element ? <button className="ghost" onClick={() => set({ type: 'el', id: INFO[selBlock].element! })}>Show {INFO[selBlock].element}</button>
+            : <button className="ghost" onClick={() => toggle(selBlock)}>{open.includes(selBlock) ? 'Close' : 'Open'} {selBlock}</button>}
+        </> : null}
+    </>;
+  }
+  // where a card sits: next to the click (kept inside the panel), else top right (the CSS default)
+  // Cards are anchored in the map (map units), so they move with the map when it is panned or zoomed. mapToPanel: a map
+  // point -> pixels in the map panel, from the view box (viewBox with xMidYMid meet) and where the svg sits in the panel.
+  const mapToPanel = (at: [number, number]): [number, number] | undefined => {
+    const el = svg.current, pr = panelRef.current?.getBoundingClientRect(); if (!el || !pr) return undefined;
+    const r = el.getBoundingClientRect(), k = Math.min(r.width / vb[2], r.height / vb[3]);
+    return [r.left - pr.left + (r.width - vb[2] * k) / 2 + (at[0] - vb[0]) * k, r.top - pr.top + (r.height - vb[3] * k) / 2 + (at[1] - vb[1]) * k];
+  };
+  // where a card sits: at its anchor (the live card kept inside the panel; a pinned one follows the map, hidden outside it)
+  const cardPos = (at?: [number, number], pinned = false): React.CSSProperties | undefined => {
+    if (!at) return undefined;
+    const q = mapToPanel(at); if (!q) return undefined;
+    const W = panelRef.current?.clientWidth ?? 1200, H = panelRef.current?.clientHeight ?? 900;
+    if (pinned) return { left: q[0] + 10, top: q[1] + 10, right: 'auto', display: q[0] < -260 || q[0] > W || q[1] < -60 || q[1] > H ? 'none' : undefined };
+    return { left: Math.max(8, Math.min(q[0] + 10, W - 290)), top: Math.max(8, Math.min(q[1] + 10, H - 200)), right: 'auto' };
+  };
+  const pinNow = () => {
+    if (!sel) return;
+    const W = panelRef.current?.clientWidth ?? 1200, pr = panelRef.current?.getBoundingClientRect();
+    const at = selAt ?? (pr ? toSvg(pr.left + W - 300, pr.top + 110) as [number, number] : [0, 0] as [number, number]);
+    setPins(ps => [...ps, { key: ++pinSeq.current, sel, at, trace, busy: false, sk: `${scenarioKey}|${traceOf ?? ''}` }]); setSel(undefined);
+  };
+  // drag a pinned card by its head
+  const dragPin = (key: number, e: React.PointerEvent) => {
+    const q = pins.find(o => o.key === key); if (!q) return;
+    const x0 = e.clientX, y0 = e.clientY, a0 = q.at;
+    const move = (ev: PointerEvent) => setPins(ps => ps.map(o => o.key === key ? { ...o, at: [a0[0] + (ev.clientX - x0) * px, a0[1] + (ev.clientY - y0) * px] } : o));
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
   return <div className="mapwrap">
-    <div className="panel map-panel">
+    <div className="panel map-panel" ref={panelRef}>
       <div className="pick-row map-head">
         {whole ? <span className="crumbs"><b>Whole circuit</b></span> : <nav className="crumbs" aria-label="Layers">{crumbs.map((p, i) => <span key={p}>{i > 0 && <span className="sep">›</span>}
           <button className={'link-btn' + (i === crumbs.length - 1 ? ' here' : '')} onClick={() => crumb(i)}>{p}</button></span>)}</nav>}
@@ -825,7 +1034,11 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
             <span className="small">Time</span>
             <input type="range" min={0} max={T_END} step={0.25} value={win[0]} aria-label="From (years)" onChange={e => { const v = Math.min(Number(e.target.value), win[1] - 0.25); setWin([v, win[1]]); }}/>
             <input type="range" min={0} max={T_END} step={0.25} value={win[1]} aria-label="To (years)" onChange={e => { const v = Math.max(Number(e.target.value), win[0] + 0.25); setWin([win[0], v]); }}/>
-            <output className="small">{win[0].toFixed(1)}–{win[1].toFixed(1)} yr</output>
+            <output className="small">{calendar ? `${(win[0] + yOff).toFixed(1)}–${(win[1] + yOff).toFixed(1)}` : `${win[0].toFixed(1)}–${win[1].toFixed(1)} yr`}</output>
+          </div>
+          <div className="segmented small-seg" role="group" aria-label="Cables between the agents">
+            <button className={busView ? 'active' : ''} onClick={() => setBusView(true)} title="One bus per quantity (money; goods and labour services) between the agents">Buses</button>
+            <button className={!busView ? 'active' : ''} onClick={() => setBusView(false)} title="The wires as in your LTspice drawing">Wires</button>
           </div>
           <label className="check small"><input type="checkbox" checked={whole} onChange={e => showWhole(e.target.checked)}/>Whole circuit</label>
           <button className="ghost icon" onClick={() => zoomCentre(1 / 1.4)} aria-label="Zoom in" title="Zoom in">+</button>
@@ -845,12 +1058,12 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
             <div className="tb-fill" style={{ width: `${(tNow / T_END) * 100}%` }}/>
             <input type="range" min={0} max={T_END} step={0.05} value={tNow} aria-label="Moment shown (years)" disabled={!wf} onChange={e => { setPlaying(false); setTNow(Number(e.target.value)); }}/>
           </div>
-          <output className="small">{wf ? `t = ${tNow.toFixed(1)} of ${T_END.toFixed(1)} yr` : run ? 'loading the currents…' : 'run a simulation first'}</output>
-          {wf && !plantOpen && <span className="small tb-hint">open the <b>Eurozone-Economy</b> (+) to see the currents move over its wires</span>}
+          <output className="small">{wf ? (calendar ? `${(tNow + yOff).toFixed(1)} (${VAL_YEAR0}–${Math.round(T_END + yOff) - 1})` : `t = ${tNow.toFixed(1)} of ${T_END.toFixed(1)} yr`) : run ? 'loading the currents…' : 'run a simulation first'}</output>
+          {wf && !plantOpen && <span className="small tb-hint">open the economy (+) to see the currents</span>}
           {wfError && <span className="small tb-error" title={wfError}>{/404|Not Found/i.test(wfError) ? 'The server is older than this page: restart start_monetary.cmd to see the currents.' : `Currents not available: ${wfError}`}</span>}
         </>}
       </div>
-      <p className="muted note">Click <b>+</b> to open a block: the plant is your drawing, with each agent's circuit under its box; opening a box lifts it (Banks and NFC first show their sub-agents). The wires between the agents are your own. At a box edge the flow over a wire is a dot with its name (<b>f</b>), the effort between the wire and its return is <b>e</b>: click either to plot it, or a wire, an element, u. <b>Ctrl-click two flows</b> (elements, flow dots or the loop signals u, π, π*, d) for the transfer function from the first to the second; Esc clears. Click a <b>switch</b> in the loop (or the open/closed badge) to open or close the loop.</p>
+      <p className="muted note">+ opens a block · click a flow (f), effort (e), element or loop signal to plot it · ctrl-click two for a transfer function</p>
       <svg ref={svg} className="schem blockmap" viewBox={vb.join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label="Circuit map"
         onPointerDown={e => { if (e.button === 0) drag.current = { x: e.clientX, y: e.clientY, vb, moved: false }; }}
         onPointerMove={e => {
@@ -864,6 +1077,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
         onPointerUp={e => {
           const d = drag.current; drag.current = null;
           if (!d || d.moved) return;
+          setSelAt(toSvg(e.clientX, e.clientY) as [number, number]);   // the card's anchor in the map
           const hit = document.elementFromPoint(e.clientX, e.clientY) as Element | null;
           const tg = hit?.closest('[data-toggle]'), elh = hit?.closest('[data-el]'), pm = hit?.closest('[data-port]'), wn = hit?.closest('[data-node]'), ins = hit?.closest('[data-instr]'), bl = hit?.closest('[data-block]');
           if (hit?.closest('[data-pid]')) return;   // the PID figure handles its own clicks
@@ -881,8 +1095,8 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           else if (elh) setSel({ type: 'el', id: elh.getAttribute('data-el')! });
           else if (pm) setSel({ type: 'port', id: pm.getAttribute('data-port')!, q: pm.getAttribute('data-q') === 'e' ? 'e' : 'f' });
           else if (wn && wn.getAttribute('data-node')) setSel({ type: 'node', id: wn.getAttribute('data-node')!, q: 'e' });
-          else if (ins) { const id = ins.getAttribute('data-instr')!; setSel(id === 'd' ? { type: 'el', id: 'B§Shock' } : id === 'pi*' ? { type: 'el', id: 'B§Target_CPI' } : id === 'pi' ? { type: 'el', id: 'B§CPI_filtered' } : id === 'P' ? { type: 'el', id: 'B§P' } : { type: 'instr', id }); }
-          else if (bl) { const id = bl.getAttribute('data-block')!; setSel(id === 'Rate path' ? { type: 'instr', id: 'u' } : { type: 'block', id }); }
+          else if (ins) { const id = ins.getAttribute('data-instr')!; setSel(id === 'rpath' ? { type: 'instr', id: 'u' } : id === 'd' ? { type: 'el', id: 'B§Shock' } : id === 'pi*' ? { type: 'el', id: 'B§Target_CPI' } : id === 'pi' ? { type: 'el', id: 'B§CPI_filtered' } : id === 'P' ? { type: 'el', id: 'B§P' } : { type: 'instr', id }); }
+          else if (bl) setSel({ type: 'block', id: bl.getAttribute('data-block')! });
           else setSel(undefined);
         }}
         onDoubleClick={e => { const tg = e.target as Element, bl = tg.closest('[data-block]'); if (bl && !tg.closest('[data-el]') && !tg.closest('[data-toggle]') && !tg.closest('[data-port]')) { const id = bl.getAttribute('data-block')!; if (!open.includes(id)) toggle(id); } }}>
@@ -899,25 +1113,28 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
         </defs>
         {whole ? <>{bbOp(BB / px) > 0 && <rect x={m.bounds[0] - 2000} y={m.bounds[1] - 2000} width={m.bounds[2] - m.bounds[0] + 4000} height={m.bounds[3] - m.bounds[1] + 4000} fill="url(#breadboard)" opacity={bbOp(BB / px)} pointerEvents="none"/>}{circuit(null)}<g className="plant-ports">{portMarks(wholePorts, px, hubOf)}</g></> : <>
           <g className="figloop">
-            <g data-instr="pi*" className={"figsig" + pickCls(INSTR_EL["pi*"])}>{L(`M${TARGET.x + TARGET.w} ${SUM.y} H${SUM.x - SUM.r}`)}{sym((TARGET.x + TARGET.w + SUM.x - SUM.r) / 2, SUM.y, 'π*')}{lab((TARGET.x + TARGET.w + SUM.x) / 2, SUM.y + 30, 'Setpoint')}{lab((TARGET.x + TARGET.w + SUM.x) / 2, SUM.y + 50, '(Target)')}</g>
+            <g data-instr="pi*" className={"figsig" + pickCls(INSTR_EL["pi*"])}><title>Inflation target π* (B§Target_CPI). Click to plot.</title>{L(`M${TGT_X + 24} ${SUM.y} H${SUM.x - SUM.r}`)}{bullet(TGT_X, SUM.y, 'π*', live ? `${live.target_pct.toFixed(1)} %` : '')}</g>
             <circle cx={SUM.x} cy={SUM.y} r={SUM.r} className="fig-sum"/>
             <path d={`M${SUM.x - SUM.r * 0.7} ${SUM.y - SUM.r * 0.7} L${SUM.x + SUM.r * 0.7} ${SUM.y + SUM.r * 0.7} M${SUM.x + SUM.r * 0.7} ${SUM.y - SUM.r * 0.7} L${SUM.x - SUM.r * 0.7} ${SUM.y + SUM.r * 0.7}`} className="fig-sumx"/>
             {lab(SUM.x - SUM.r - 6, SUM.y - SUM.r - 4, '+', 'figsign', 'end')}{lab(SUM.x - SUM.r - 6, SUM.y + SUM.r + 18, '−', 'figsign', 'end')}
-            <g>{L(`M${SUM.x + SUM.r} ${SUM.y} H${CB.x}`, on(closed))}{sym((SUM.x + CB.x) / 2, SUM.y, 'e')}{lab((SUM.x + CB.x) / 2, SUM.y + 40, 'Error')}</g>
+            <g>{L(`M${SUM.x + SUM.r} ${SUM.y} H${CB.x}`, on(closed))}{sym((SUM.x + CB.x) / 2, SUM.y, 'e')}</g>
             {/* u: from the controller (closed loop) or the given rate path (open loop), selected by the switch */}
             <path d={`M${CB.x + CB.w} ${yc} H${sw.a[0]}`} className={'figline' + on(closed)}/>
-            <path d={`M${RB.x + RB.w} ${yr} H${sw.b[0]} V${sw.b[1]}`} className={'figline' + on(!closed)}/>
+            <g data-instr="rpath" className={'figsig' + pickCls('B§R')}><title>The given rate path (open loop): base rate, then a step. Click to plot r.</title>
+              <path d={`M${sw.b[0] - 236} ${yr} H${sw.b[0]} V${sw.b[1]}`} className={'figline' + on(!closed)}/>
+              {bullet(sw.b[0] - 260, yr, 'r̄', live ? `${live.rate_pct.toFixed(2)} %${live.step_pct ? ` ${live.step_pct > 0 ? '+' : '−'} ${Math.abs(live.step_pct).toFixed(2)}` : ''}` : '', closed)}</g>
             <g className="fig-switch" data-loopswitch="1"><title>{loopTip}</title>
               <rect x={sw.a[0] - 30} y={sw.a[1] - 30} width={sw.p[0] - sw.a[0] + 60} height={sw.b[1] - sw.a[1] + 60} className="switch-hit"/>
               <circle cx={sw.a[0]} cy={sw.a[1]} r={4}/><circle cx={sw.b[0]} cy={sw.b[1]} r={4}/><circle cx={sw.p[0]} cy={sw.p[1]} r={4}/>
               <line x1={sw.p[0]} y1={sw.p[1]} x2={closed ? sw.a[0] + 4 : sw.b[0] + 3} y2={closed ? sw.a[1] : sw.b[1] - 3} className="lever"/>
-              {lab(sw.p[0], sw.b[1] + 30, closed ? 'u from the central bank · click to open' : 'u from the rate path · click to close', 'figlab small')}</g>
+</g>
             <g data-instr="u" className={'figsig' + (sel?.type === 'instr' ? ' on' : '') + pickCls('B§R')}>
               <path d={`M${sw.p[0]} ${yc} H${P.x}`} className="figsig-hit"/>{L(`M${sw.p[0] + 4} ${yc} H${P.x}`)}
-              {sym((sw.p[0] + P.x) / 2, yc, 'u')}{lab((sw.p[0] + P.x) / 2, yc + 38, 'policy rate r', 'figlab small')}
+              {sym((sw.p[0] + P.x) / 2, yc, 'u')}{lab((sw.p[0] + P.x) / 2, yc + 38, 'r', 'figlab small')}
             </g>
-            <g data-instr="d" className={"figsig dist" + pickCls(INSTR_EL["d"])}>{L(`M${dx} ${P.y - 190} V${P.y}`, ' red')}{sym(dx, P.y - 100, 'd', true)}
-              {lab(dx - 14, P.y - 140, 'Economic shock', 'figlab red', 'end')}</g>
+            {hasShocks && <g data-instr="d" className={"figsig dist" + pickCls(INSTR_EL["d"])} onPointerEnter={e => setShockTip(panelPos(e.clientX, e.clientY))} onPointerMove={e => setShockTip(panelPos(e.clientX, e.clientY))} onPointerLeave={() => setShockTip(undefined)}>
+              <path d={`M${dx - 30} ${P.y - 200} H${dx + 30} V${P.y} H${dx - 30} Z`} fill="transparent"/>{L(`M${dx} ${P.y - 190} V${P.y}`, ' red')}{sym(dx, P.y - 100, 'd', true)}
+              {lab(dx - 14, P.y - 140, `${live!.shocks!.length} shock window${live!.shocks!.length > 1 ? 's' : ''}`, 'figlab red', 'end')}</g>}
             <g data-instr="P" className={"figsig" + pickCls(INSTR_EL["P"])}>{L(`M${P.x + P.w} ${O.y + O.h / 2} H${O.x}`)}{sym((P.x + P.w + O.x) / 2, O.y + O.h / 2, 'P')}</g>
             <g data-instr="pi" className={"figsig" + pickCls(INSTR_EL["pi"])}>
               {closed ? <><path d={`M${O.x + O.w / 2} ${O.y + O.h} V${fbY} H${swx + 24}`} className="figline"/>{L(`M${swx - 24} ${fbY} H${SUM.x} V${SUM.y + SUM.r}`)}</>
@@ -926,10 +1143,10 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
                   <path d={`M${swx - 24} ${fbY} H${SUM.x} V${SUM.y + SUM.r}`} className="figline off" markerEnd="url(#fig-ah)"/>
                   <g className="fig-switch" data-loopswitch="1"><title>{loopTip}</title><rect x={swx - 50} y={fbY - 50} width={100} height={80} className="switch-hit"/>
                     <circle cx={swx - 24} cy={fbY} r={4}/><circle cx={swx + 24} cy={fbY} r={4}/><line x1={swx + 24} y1={fbY} x2={swx - 18} y2={fbY - 26} className="lever"/>
-                    {lab(swx, fbY + 30, 'loop open · click to close', 'figlab small')}</g></>}
+</g></>}
               {closed && <g className="fig-switch" data-loopswitch="1"><title>{loopTip}</title><rect x={swx - 50} y={fbY - 40} width={100} height={70} className="switch-hit"/>
                 <circle cx={swx - 24} cy={fbY} r={4}/><circle cx={swx + 24} cy={fbY} r={4}/><line x1={swx + 24} y1={fbY} x2={swx - 20} y2={fbY} className="lever"/>
-                {lab(swx, fbY + 30, 'loop closed · click to open', 'figlab small')}</g>}
+</g>}
               {sym((SUM.x + O.x) / 2 + 150, fbY, 'π')}
             </g>
           </g>
@@ -951,9 +1168,17 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
                 <line x1={w[0]} y1={w[1]} x2={w[2]} y2={w[3]} style={c ? { stroke: c } : undefined}/>
               </g>;
             })}
+            {plantDraw.buses && <g className="buses">
+              {plantDraw.buses.stubs.map((st, k) => <polyline key={k} points={st.pts.map(p => p.join(',')).join(' ')} className="bus-stub" style={{ stroke: busColor(st.q) }}>
+                <title>{`${pretty(st.name)} (${st.box}) on the ${BUS_LABEL[st.q].toLowerCase()} bus`}</title></polyline>)}
+              {plantDraw.buses.bars.map(b => <g key={b.q} className="bus-bar-g">
+                <line x1={b.x1} y1={b.y} x2={b.x2} y2={b.y} className="bus-bar" style={{ stroke: busColor(b.q) }}/>
+                <text x={b.x1 - 50} y={b.y} className="bus-label" style={{ fill: busColor(b.q) }}>{BUS_LABEL[b.q]}</text>
+                <title>{`${BUS_LABEL[b.q]} bus: ${b.flows.map(pretty).join(', ')}`}</title></g>)}
+            </g>}
             {wf && (() => {
               // dots placed by the charge that has passed (see chargeAt): they move with the time bar, back and forth
-              const shownW = new Set(plantDraw.wires.map(x => x.i)), unit = px / K;   // drawing units per screen pixel
+              const shownW = new Set(plantDraw.wires.filter(x => !plantDraw.clipped.has(x.i)).map(x => x.i)), unit = px / K;   // drawing units per screen pixel
               const dot = sized(DOT_D, unit, DOT_MAX_PX);   // fixed in the drawing, at most DOT_MAX_PX on screen
               if (dot < DOT_MIN_PX * unit) return null;
               const period = DOT_PERIODS.find(q => q / unit >= Math.max(14, 5 * dot / unit)) ?? DOT_PERIODS[DOT_PERIODS.length - 1];
@@ -1028,12 +1253,12 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           </div>
         </>)}
       </section>}
-      <p className="muted note legend-line">Wires as in your .asc: <b style={{ color: t.money }}>ECB blue</b> for a flow of money, <b style={{ color: t.goods }}>orange</b> for a flow of goods or labour services, grey for the return (ground) · zoomed in on the components, the circuit sits on a breadboard · a dot with a name: the flow f over a wire crossing an agent's edge · <b>e</b> on the violet line between the flow wire and its return (small ring): the effort · loop blocks in the colours of the ECB figure</p>
+      <p className="muted note legend-line"><b style={{ color: t.money }}>money</b> · <b style={{ color: t.goods }}>goods and labour services</b> · grey: return (ground)</p>
 
       {vars}
       {/* the dashboard: the current sources outside the plant boxes, which the plant imports */}
       <section className="dash">
-        <h3>Imported variables <span className="muted small">· current sources drawn outside the plant: the plant reads them, they are not part of its circuit yet · values at the end of the time window · click a tile to open its chart</span></h3>
+        <h3>Imported variables <span className="muted small">· drawn outside the economy's boxes · click a tile for its chart</span></h3>
         {!vals && <p className="muted note">Values appear once a simulation has run.</p>}
         {groups.map(g => <div key={g} className="dash-group">
           <h4>{g}</h4>
@@ -1042,7 +1267,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
             const head = <>
               <span className="dash-name">{pretty(d.ref)}</span>
               <span className="dash-val">{v ? fmt(v.end) : '–'}</span>
-              <span className="dash-sub">{v ? `at ${win[1].toFixed(1)} yr · ${win[0].toFixed(1)} yr: ${fmt(v.start)}` : ' '}{d.readers.length ? ` · read by ${d.readers.length}` : ''}</span>
+              <span className="dash-sub">{v ? `at ${yrTxt(win[1])} · ${yrTxt(win[0])}: ${fmt(v.start)}` : ' '}{d.readers.length ? ` · read by ${d.readers.length}` : ''}</span>
             </>;
             if (!isOpen) return <button key={d.name} className="dash-tile" onClick={() => setDashOpen(d.name)} title={d.expr} aria-expanded={false}>{head}</button>;
             const w = ser && vals ? inWin(vals.years, ser) : undefined;
@@ -1053,73 +1278,36 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
               </div>
               <pre className="expr">{d.expr || '—'}</pre>
               {d.readers.length > 0 && <p className="small">Read by: {d.readers.map(r => `${r.ref}${r.sector ? ` (${blockOfDrawing(r.sector)})` : ''}`).join(', ')}</p>}
-              {w ? <Chart title={pretty(d.ref)} unit="value" height={200} markers={nowMark} now={nowAt} lines={[{ name: pretty(d.ref), x: w.x, y: w.y, color: t.inflation }]}/>
+              {w ? <Chart xSuffix={ySuf} title={pretty(d.ref)} unit="value" height={200} markers={nowMark} now={nowAt} lines={[{ name: pretty(d.ref), x: w.x, y: w.y, color: t.inflation }]}/>
                 : <p className="muted note">The chart appears once a simulation has run.</p>}
             </div>;
           })}</div>
         </div>)}
       </section>
 
-      {sel && <aside className="panel elinfo floating">
-        <button className="pin-close" onClick={() => setSel(undefined)} aria-label="Hide details" title="Hide details">×</button>
-        {portSel ? <>
-          <h3>{portSel.box ? `${portSel.box} · port on ${portSel.node}` : `Node ${portSel.node}`}</h3>
-          {portSel.node === '0' ? <p className="small">The return (ground) of the port pairs: every flow returns through it.</p> : <>
-            <div className="segmented small-seg qpick" role="group" aria-label="Quantity">
-              <button className={sel?.q === 'f' ? 'active' : ''} disabled={!portSel.carriers.length} onClick={() => setSel({ ...sel!, q: 'f' })}>f: flow</button>
-              <button className={sel?.q !== 'f' ? 'active' : ''} onClick={() => setSel({ ...sel!, q: 'e' })}>e: effort</button>
-            </div>
-            <p className="muted small">{sel?.q === 'f' && portSel.carriers[0]
-              ? <>The flow through the port: the current through <code>{portSel.carriers[0].name}</code>{portSel.carriers.length > 1 ? ` (and ${portSel.carriers.length - 1} more on this node)` : ''}.</>
-              : <>The effort: the voltage of node <code>{portSel.node}</code> against ground.</>}</p>
-            {traceBusy ? <p className="muted note">Simulating the current scenario…</p>
-              : trace ? <Chart title={trace.trace} unit={sel?.q === 'f' ? 'flow per time unit' : 'effort (node voltage)'} height={220} markers={nowMark} now={nowAt} lines={[{ name: trace.trace, x: wTrace!.x, y: wTrace!.y, color: isFlow(portSel.node) ? flowColor(portSel.node) : t.ink2 }]}/>
-              : <p className="muted note">No trace.</p>}
-            <h3 className="mt">On this node</h3>
-            <ul className="conn">{portSel.onNode.map(e => <li key={e.name}><button className="link-btn" onClick={() => setSel({ type: 'el', id: e.name })}>{e.ref}</button>
-              <small className="muted"> {e.kind}{e.sector ? ` · ${blockOfDrawing(e.sector)}` : ''}</small></li>)}</ul>
-          </>}
-        </> : sel.type === 'pid' ? (() => {
-          const info = PID_PART[sel.id] ?? PID_PART.P;
-          if (!parts) return <><h3>{info.title}</h3><p className="small">{info.about}</p><p className="muted note">{run ? 'Loading the parts of the rule…' : 'Run a simulation first.'}</p></>;
-          const x = parts.years, S = parts.series, w = (k: string) => inWin(x, S[k]);
-          const grey = t.muted, hi = t.rate;
-          const lines = sel.id === 'r' || sel.id === 'smooth'
-            ? [{ name: 'rule output (before smoothing)', ...w('rule'), color: sel.id === 'smooth' ? grey : grey, width: 1.6 }, { name: 'policy rate r', ...w('r'), color: hi, width: 2.6 }]
-            : sel.id === 'e' ? [{ name: 'error e', ...w('e'), color: hi, width: 2.6 }]
-            : (['r_star', 'P', 'I', 'D', 'elb'] as const).filter(k => k !== 'elb' || sel.id === 'sat' || S.elb.some(v => Math.abs(v) > 1e-6))
-                .map(k => ({ name: { r_star: 'r*', P: 'P', I: 'I', D: 'D', elb: 'lower bound' }[k], ...w(k), color: k === info.key ? hi : grey, width: k === info.key ? 2.8 : 1.3 }));
-          const s = S[info.key], at = Math.min(x.length - 1, Math.max(0, Math.round(tNow / (x[1] - x[0])))), endV = s[s.length - 1];
-          const share = sel.id === 'P' || sel.id === 'I' || sel.id === 'D' || sel.id === 'rstar' || sel.id === 'sat';
-          return <>
-            <h3>{info.title}</h3>
-            <p className="small">{info.about}</p>
-            {!parts.closed && share && <p className="notice warn small">Open loop: the rate follows the given path, so these parts are what the rule would ask, not what the economy gets.</p>}
-            <p className="small"><b>{s[at] >= 0 ? '+' : '−'}{Math.abs(s[at]).toFixed(3)} %</b> at t = {tNow.toFixed(1)} yr · <b>{endV >= 0 ? '+' : '−'}{Math.abs(endV).toFixed(3)} %</b> at the end{share ? ` · rule output at the end ${S.rule[S.rule.length - 1].toFixed(3)} %` : ''}</p>
-            <Chart title={share ? 'Share of the control effort (%)' : info.title} unit="%" height={230} markers={nowMark} now={nowAt} lines={lines} hoverFormat=".3f"/>
-            {share && <p className="muted note">r* + P + I + D (+ the lower bound) is the rule’s output; each part is its own source in the run netlist (B§PI_P, B§PI_I, B§PI_Dterm), so these are simulated values.</p>}
-          </>;
-        })() : sel.type === 'instr' ? <>
-          <h3>u: the policy rate r</h3>
-          <p className="muted small">The plant's input, element <code>B§R</code>: {closed ? 'set by the controller (the rule B_PI through the smoothing R15·C8): closed loop.' : 'the given rate path (base rate, then a step; the sliders on the left): open loop, the controller is out of the loop.'}</p>
-          {traceBusy ? <p className="muted note">Simulating…</p> : trace ? <Chart title={trace.trace} unit="rate" height={220} markers={nowMark} now={nowAt} lines={[{ name: 'u = r', x: wTrace!.x, y: wTrace!.y, color: FIG.ctrl.stroke }]}/> : null}
-        </> : el ? <>
-          <h3>{el.ref}</h3>
-          <p className="muted small">{el.kind}{el.sector ? ` · ${blockOfDrawing(el.sector)}` : ' · outside the plant boxes (dashboard)'} · netlist name <code>{el.name}</code></p>
-          {el.nodes.length > 0 && <p className="small">Nodes: <code>{el.nodes.join(' → ')}</code></p>}
-          <pre className="expr">{el.expr || '—'}</pre>
-          {dashOf(el.name)?.readers.length ? <p className="small">Read by: {dashOf(el.name)!.readers.map(r => `${r.ref}${r.sector ? ` (${blockOfDrawing(r.sector)})` : ''}`).join(', ')}</p> : null}
-          {traceBusy ? <p className="muted note">Simulating the current scenario for this trace…</p>
-            : trace ? <Chart title={trace.trace} unit={el.kind === 'inductor' || el.kind.includes('current') ? 'current (flow)' : 'value'} height={220} markers={nowMark} now={nowAt}
-                lines={[{ name: trace.trace, x: wTrace!.x, y: wTrace!.y, color: KIND[el.kind] ?? t.inflation }]}/>
-            : <p className="muted note">No trace for this element.</p>}
-        </> : selBlock ? <>
-          <h3>{TITLE[selBlock] ? `${TITLE[selBlock][0]} ${TITLE[selBlock][1]}` : selBlock}</h3>
-          {INFO[selBlock] && <><p className="muted small">{INFO[selBlock].role}</p><p className="small">{INFO[selBlock].about}</p></>}
-          {INFO[selBlock]?.element ? <button className="ghost" onClick={() => setSel({ type: 'el', id: INFO[selBlock].element! })}>Show {INFO[selBlock].element}</button>
-            : <button className="ghost" onClick={() => toggle(selBlock)}>{open.includes(selBlock) ? 'Close' : 'Open'} {selBlock}</button>}
-        </> : null}
+      {sel && <aside className="panel elinfo floating" style={cardPos(selAt)}>
+        <div className="card-tools">
+          <button className="pin-btn" onClick={pinNow} aria-label="Pin this card" title="Pin: keep this card open (then click something else for another)">📌</button>
+          <button className="pin-close" onClick={() => setSel(undefined)} aria-label="Hide details" title="Hide details">×</button>
+        </div>
+        {detail(sel, trace, traceBusy, setSel)}
       </aside>}
+      {pins.map(q => <aside key={q.key} className="panel elinfo floating pinned" style={cardPos(q.at, true)}>
+        <div className="card-tools drag" onPointerDown={e => { if (!(e.target as Element).closest('button')) dragPin(q.key, e); }} title="Drag to move">
+          <span className="small muted">pinned</span>
+          <button className="pin-close" onClick={() => setPins(ps => ps.filter(o => o.key !== q.key))} aria-label="Close pinned card" title="Close">×</button>
+        </div>
+        {detail(q.sel, q.trace, q.busy, x => x ? setPins(ps => ps.map(o => o.key === q.key ? { ...o, sel: x } : o)) : setPins(ps => ps.filter(o => o.key !== q.key)))}
+      </aside>)}
+      {shockTip && shockShape && <div className="shock-tip" style={{ left: shockTip[0] + 16, top: shockTip[1] + 16 }} role="tooltip">
+        <b>Shocks loaded</b>
+        {shockShape.shocks.map((x, k) => { const lo = Math.min(0, ...x.values), hi = Math.max(0, ...x.values), span = hi - lo || 1, n = x.values.length;
+          const pts = x.values.map((v, i) => `${(i / (n - 1)) * 200},${40 - ((v - lo) / span) * 36 - 2}`).join(' '), z = 40 - ((0 - lo) / span) * 36 - 2;
+          return <div key={x.id} className="st-row"><span>{x.name}</span>
+            <svg width={200} height={40} viewBox="0 0 200 40"><line x1={0} x2={200} y1={z} y2={z} className="st-zero"/><polyline points={pts} style={{ stroke: t.sectors[k % t.sectors.length] }} className="st-line"/></svg>
+            <small>{(Math.abs(hi) >= Math.abs(lo) ? hi : lo).toFixed(2)} {['rp', 'rpf', 'gz', 'pio', 'rf', 'mpr', 'md'].includes(x.id) ? 'pp' : '%'}</small></div>; })}
+        <small className="muted">x(t) over the run ({(shockShape.years[shockShape.years.length - 1]).toFixed(0)} yr); edit them in the Shocks tab</small>
+      </div>}
     </div>
   </div>;
 }
