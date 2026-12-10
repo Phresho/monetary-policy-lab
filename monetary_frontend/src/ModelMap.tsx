@@ -79,7 +79,7 @@ const FIG = {
 };
 // The flows of goods (the goods market: supply into it, demand out of it). A wire whose node carries one of them is
 // drawn in the goods colour (orange), and so is labour (a flow of labour services); every other flow wire carries money (ECB blue).
-const GOODS_FLOWS = new Set(['Domestic_Supply', 'Imported_supply', 'Domestic_Demand', 'Public_Demand', 'Aggregate_Supply', 'Foreign_Demand', 'Investment_goods', 'Labour_Service']);
+const GOODS_FLOWS = new Set(['Domestic_Supply', 'Imported_supply', 'Domestic_Demand', 'HH_goods', 'Public_Demand', 'Aggregate_Supply', 'Foreign_Demand', 'Investment_goods', 'Labour_Service']);
 // Buses (after the housing app's bus view, J. de Klerk): with the economy open, the cables between the agents are
 // replaced by one bus per conserved quantity (money; goods, labour services included). A bus is one node, so its flows add up to zero;
 // every agent port reaches its bus by a short stub. The returns run through ground, so they are not drawn.
@@ -90,14 +90,17 @@ const BUS_LABEL: Record<Quantity, string> = { money: 'Money (EUR)', goods: 'Good
 // the agents (Labour_Service runs from the firms' n_bid to the households' n_wreal, so the whole cable is labour)
 const goodsNodeSet = (m: MapData) => new Set([...m.flows.filter(f => GOODS_FLOWS.has(f.ref)).map(f => f.node),
   ...m.elements.filter(e => !e.sector && GOODS_FLOWS.has(e.ref)).flatMap(e => e.nodes)].filter(n => n !== '0'));
+// The goods and labour parts of the circuit: every node of an element that carries goods or labour (also inside the
+// agents: exports N025-N026, imports N023, production Goods, capital n_K), for the units on a chart
+const domainOf = (m: MapData, test: (ref: string) => boolean) => new Set(m.elements.filter(e => test(e.ref)).flatMap(e => e.nodes).filter(n => n !== '0'));
 const labourNodeSet = (m: MapData) => new Set([...m.flows.filter(f => /labour/i.test(f.ref)).map(f => f.node),
   ...m.elements.filter(e => !e.sector && /labour/i.test(e.ref)).flatMap(e => e.nodes)].filter(n => n !== '0'));
 // What a cable carries, in words and in units a reader knows. The model's flows are per time unit (120 per year):
-// money 1 = EUR 100 bn, goods 1 = output worth EUR 100 bn at start prices, labour 1 = 1 million FTE-years.
+// money 1 = EUR 100 bn, goods are a count (#), labour 1 = 1 million FTE-years.
 type Carried = 'money' | 'goods' | 'labour';
-const CARRIED: Record<Carried, { what: string; unit: string; scale: number; fmt: string }> = {
+const CARRIED: Record<Carried, { what: string; unit: string; scale: number; fmt: string; note?: string }> = {
   money: { what: 'Money', unit: 'EUR bn per year', scale: 100 * 120, fmt: ',.0f' },
-  goods: { what: 'Goods', unit: 'EUR bn per year (start prices)', scale: 100 * 120, fmt: ',.0f' },
+  goods: { what: 'Goods', unit: 'goods per year (#)', scale: 120, fmt: ',.1f' },
   labour: { what: 'Labour services', unit: 'million FTE per year', scale: 120, fmt: ',.1f' },
 };
 const BUS_OFF = 90, BUS_STAGGER = 45;   // stub: distance out of a side edge, and the spacing of stubs on one edge (drawing units)
@@ -787,6 +790,9 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const nameOf = (el: string) => SIGNAL_NAME[el] ?? m.elements.find(x => x.name === el)?.ref.replace(/_/g, ' ') ?? el;
   const colorOf = (id: string) => id === 'Banks' ? sectorColor(t, 'Wholesale banks') : id === 'NFC' ? sectorColor(t, 'Domestic goods producers') : sectorColor(t, id);
   const goodsNodes = goodsNodeSet(m), labourNodes = labourNodeSet(m);
+  const labourDom = new Set([...labourNodes, ...domainOf(m, r => /labour/i.test(r))]);
+  const goodsDom = new Set([...goodsNodes, ...domainOf(m, r => GOODS_FLOWS.has(r))].filter(n => !labourDom.has(n)));
+  const domOf = (nodes: string[]): Carried | undefined => nodes.some(n => labourDom.has(n)) ? 'labour' : nodes.some(n => goodsDom.has(n)) ? 'goods' : undefined;
   const flowColor = (node: string) => goodsNodes.has(node) ? t.goods : t.money;
   const busColor = (q: Quantity) => q === 'goods' ? t.goods : t.money;
   // the nodes drawn as a flow: those of the flows between agents, and those of the elements drawn outside every box
@@ -960,7 +966,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
     return <>
         {ps ? (() => {
           if (ps.node === '0') return <><h3>Return wire</h3><p className="small">Every flow comes back over this wire, so the circuit is closed. Nothing is traded over it.</p></>;
-          const kind: Carried = labourNodes.has(ps.node) ? 'labour' : goodsNodes.has(ps.node) ? 'goods' : 'money', cu = CARRIED[kind];
+          const kind: Carried = domOf([ps.node]) ?? 'money', cu = CARRIED[kind];
           const color = kind === 'money' ? t.money : t.goods, agent = (a?: string) => a ? disp(blockOfDrawing(a)) : '';
           const cur = ps.flows.find(f => f.element === s.fl) ?? ps.flows[0];
           if (s.q !== 'f' || !cur) return <>   {/* the e mark: the effort behind the flow */}
@@ -974,7 +980,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           return <>
             <h3 style={{ color }}>{pretty(cur.ref)}</h3>
             <p className="small"><b>{cu.what}</b>{cur.from && cur.to ? <> flows from <b>{agent(cur.from)}</b> to <b>{agent(cur.to)}</b>.</> : <> flows over this cable.</>}
-              {nowV != null && <> Now: <b>{nowV.toLocaleString(undefined, { maximumFractionDigits: kind === 'labour' ? 1 : 0 })}</b> {cu.unit}.</>}</p>
+              {nowV != null && <> Now: <b>{nowV.toLocaleString(undefined, { maximumFractionDigits: kind === 'money' ? 0 : 1 })}</b> {cu.unit}.</>}</p>
             {ps.flows.length > 1 && <p className="small">This cable carries {ps.flows.length} flows: {ps.flows.map((f, i) => <span key={f.element + f.ref}>{i > 0 && ', '}
               {f === cur ? <b>{pretty(f.ref)}</b> : <button className="link-btn" onClick={() => set({ ...s, fl: f.element })}>{pretty(f.ref)}</button>}</span>)}.</p>}
             {busy ? <p className="muted note">Simulating the current scenario…</p>
@@ -1013,8 +1019,13 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           <pre className="expr">{el.expr || '—'}</pre>
           {dashOf(el.name)?.readers.length ? <p className="small">Read by: {dashOf(el.name)!.readers.map(r => `${r.ref}${r.sector ? ` (${blockOfDrawing(r.sector)})` : ''}`).join(', ')}</p> : null}
           {busy ? <p className="muted note">Simulating the current scenario for this tr…</p>
-            : tr ? <Chart xSuffix={ySuf} title={tr.trace} unit={el.kind === 'inductor' || el.kind.includes('current') ? 'current (flow)' : 'value'} height={150} markers={nowMark} now={nowAt}
-                lines={[{ name: tr.trace, x: wTr!.x, y: wTr!.y, color: KIND[el.kind] ?? t.inflation }]}/>
+            : tr ? (() => {   // an element of the goods or labour part: its flow in goods or labour per year
+                const dk = domOf(el.nodes), du = dk ? CARRIED[dk] : undefined;
+                return du ? <Chart xSuffix={ySuf} title={`${pretty(el.ref)} (${du.unit})`} unit={du.unit} height={170} markers={nowMark} now={nowAt} hoverFormat={du.fmt}
+                    lines={[{ name: pretty(el.ref), x: wTr!.x, y: wTr!.y.map(v => v * du.scale), color: t.goods }]}/>
+                  : <Chart xSuffix={ySuf} title={tr.trace} unit={el.kind === 'inductor' || el.kind.includes('current') ? 'current (flow)' : 'value'} height={150} markers={nowMark} now={nowAt}
+                    lines={[{ name: tr.trace, x: wTr!.x, y: wTr!.y, color: KIND[el.kind] ?? t.inflation }]}/>;
+              })()
             : <p className="muted note">No tr for this element.</p>}
         </> : selBlock ? <>
           <h3>{TITLE[selBlock] ? `${TITLE[selBlock][0]} ${TITLE[selBlock][1]}` : selBlock}</h3>

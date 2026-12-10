@@ -18,11 +18,13 @@ POINTS = 1601            # output grid of a default run: one point per time unit
 
 _P = ng.parse_params(nl.read_model())
 DEFAULTS = {"kp": _P["kp"], "ki": _P["ki"], "kd": _P["kd"], "r_star": _P["r_star"], "t_start": _P["t_start"]}
-# The app starts from Ki = 0.02 instead of the netlist's 0.44, which makes the loop unstable. In the 7 Dec 2026 model
+# The app starts from Ki = 0.01 instead of the netlist's 0.44. In the 10 Dec 2026 model (sticky prices) Ki 0.01 gives a
+# phase margin of about 44 degrees, Ms 2.2; Ki 0.02 only 8 degrees, Ms 8; Ki 0.025-0.1 is unstable; the netlist's 0.44
+# holds a 4-point inflation cycle at the integral limit. Kp and Kd hardly matter. Earlier: in the 7 Dec 2026 model
 # (steady state, Kp 0.06, Kd 1.5) Ki 0.02 gives a phase margin of about 25 degrees and Ms 2.6; Ki 0.04 (the start value
 # for the 11 Nov model) only 18 degrees, Ms 3.3, from Ki 0.05 the margins are gone. Kp 0.3, Ki 0.017 reaches 35 degrees,
 # Ms 1.85. All of these stay bounded in time-domain runs. The netlist values stay the slider hints.
-START_KI = 0.02
+START_KI = 0.01
 PHI_TARGET = _P.get("phi_target")   # target bank leverage, a reference line in the balance-sheet panel
 
 # Changeable model variables: behavioural sources whose value is a fixed number (I=0.08), so flat over the run. The

@@ -115,12 +115,13 @@ def test_ac_response_matches_a_sine_in_the_simulation():
 
 
 def test_netlist_gains_are_unstable_and_tuned_gains_are_not():
-    """The netlist's Ki 0.44 makes the loop unstable; Kp 0.3, Ki 0.017, Kd 1 is the best cell of a Kp x Ki x Kd grid
-    (7 Dec 2026 model: phase margin 35 degrees, Ms 1.85)."""
-    bad = fr.analyze(Scenario(closed=True, ki=DEFAULTS["ki"]), 0)
+    """10 Dec 2026 model (sticky prices): the integral gain decides, Kp and Kd hardly matter. Ki from about 0.025 to 0.1
+    is linearly unstable (Ki 0.05 here); the netlist's Ki 0.44 is linearly stable again but in time the integral
+    limit (+-3 pp) holds a 4-point inflation cycle. Ki 0.01 gives a phase margin of about 44 degrees, Ms 2.2."""
+    bad = fr.analyze(Scenario(closed=True, ki=0.05), 0)
     assert bad["verdict"] == "unstable"
-    good = fr.analyze(Scenario(closed=True, kp=0.3, ki=0.017, kd=1.0), 0)
-    assert good["verdict"] in ("stable", "drift") and good["margins"]["pm"]["pm_deg"] > 20
+    good = fr.analyze(Scenario(closed=True, kp=0.06, ki=0.01, kd=1.5), 0)
+    assert good["verdict"] in ("stable", "drift") and good["margins"]["pm"]["pm_deg"] > 35
     for a in (bad, good):
         assert a["fit"]["rel_rms_pct"] < 1
 
@@ -200,7 +201,7 @@ def test_sweep_matches_the_full_analysis():
     assert m["ki"][2] == pytest.approx(0.02) and m["kd"][0] == 0
     assert m["verdict"][0][2] == fr.analyze(s, 0)["verdict"]
     assert m["ms"][0][2] == pytest.approx(fr.analyze(s, 0)["margins"]["ms"], rel=1e-3)
-    bad = Scenario(closed=True, ki=DEFAULTS["ki"])
+    bad = Scenario(closed=True, ki=0.05)
     mb = fr.sweep(bad, 0, ki_max=bad.ki, kd_max=bad.kd, n=5)
     assert mb["verdict"][-1][-1] == fr.analyze(bad, 0)["verdict"] == "unstable"
 
@@ -234,11 +235,11 @@ def test_dashboard_holds_the_imported_variables_only():
 
 
 def test_app_starts_with_a_stable_rule():
-    """Ki 0.02 instead of the netlist's 0.44 (Kp 0.06, Kd 1.5 kept): the closed loop is stable, with a modest margin
-    in the 7 Dec 2026 model (phase margin about 25 degrees, Ms about 2.6)."""
+    """Ki 0.01 instead of the netlist's 0.44 (Kp 0.06, Kd 1.5 kept): the closed loop is stable, phase margin about
+    44 degrees, Ms about 2.2 in the 10 Dec 2026 model (sticky prices)."""
     a = fr.analyze(Scenario(closed=True), 0)
-    assert DEFAULTS["ki"] == pytest.approx(0.44) and Scenario().ki == pytest.approx(0.02)
-    assert a["verdict"] in ("stable", "drift") and a["margins"]["pm"]["pm_deg"] > 20 and a["margins"]["ms"] < 3
+    assert DEFAULTS["ki"] == pytest.approx(0.44) and Scenario().ki == pytest.approx(0.01)
+    assert a["verdict"] in ("stable", "drift") and a["margins"]["pm"]["pm_deg"] > 35 and a["margins"]["ms"] < 2.5
 
 
 def test_steady_closed_asc_with_a_new_ki(tmp_path):
@@ -292,9 +293,10 @@ def test_transfer_from_the_rate_is_the_plant_and_closes_with_the_loop():
     c = tf.transfer(s, "B§R", "B§CPI_filtered", closed=True)
     L = -P * fr.controller(s, p["w"]) * fr.smoothing(p["w"])
     assert np.allclose(c["mag_db"], 20 * np.log10(np.abs(P / (1 + L))), atol=1e-3)
-    # integral action: gain toward 1 at the slowest frequency (0.87 at 1e-4 rad per time unit with Ki 0.02: the plant's
-    # slow growth mode, +0.05 per year, sits near that frequency)
-    assert tf.transfer(s, "B§Target_CPI", "B§CPI_filtered", closed=True)["dc_gain"] == pytest.approx(1.0, abs=0.15)
+    # integral action: the gain rises toward 1 at the slowest frequency (0.87 at 1e-4 rad per time unit with Ki 0.02 in
+    # the 7 Dec model; 0.67 with Ki 0.01 in the 10 Dec model, whose integral action is slower: the plant's slow growth
+    # mode sits near that frequency)
+    assert 0.5 < tf.transfer(s, "B§Target_CPI", "B§CPI_filtered", closed=True)["dc_gain"] < 1.15
 
 
 def test_transfer_with_zero_gains_is_the_open_loop_and_controller_parts_are_refused():
@@ -317,11 +319,13 @@ def test_mu_tuning_lowers_mu_and_keeps_the_plant_set_stable():
     e = rb.evaluate(s, 0.0, W)
     assert len(e["family"]) == 7 and min(e["WT"]) >= 0.1
     assert e["peaks"]["rp"] == pytest.approx(max(a + b for a, b in zip(e["mu"]["np"], e["mu"]["rs"])), rel=1e-4)
+    # 10 Dec 2026 model: the plants linearised at years 8-12 of the open-loop path are unstable whatever the gains,
+    # so the tuning must not lose a stable member (4 of 7 before and after)
     for method, key in (("mu", "rp"), ("hinf", "gamma")):
         r = rb.tune(s, 0.0, W, method)
         assert r["gains"]["kp"] == s.kp and r["after"][key] < r["before"][key] - 0.05
         after = rb.evaluate(s.model_copy(update=r["gains"]), 0.0, W)
-        assert after["family_stable"] == after["family_n"]
+        assert after["family_stable"] >= e["family_stable"]
 
 
 def test_steady_start_with_a_larger_kp():
@@ -347,8 +351,10 @@ def test_changeable_model_variables():
         Scenario(constants={"Kp": 0.1})
     with pytest.raises(ValidationError):
         Scenario(constants={"R_for": 5.0})
+    # 10 Dec 2026 model: P follows L_cons / HH_goods_supply, so the foreign rate moves the exchange rate (and the
+    # foreign assets) but no longer the domestic economy
     base, low = run(Scenario()), run(s)
-    assert base["series"]["I(Investment)"]["values"][-1] != pytest.approx(low["series"]["I(Investment)"]["values"][-1], rel=1e-4)
+    assert base["series"]["I(Exchange_rate)"]["values"][-1] != pytest.approx(low["series"]["I(Exchange_rate)"]["values"][-1], rel=1e-3)
 
 
 def test_rule_split_into_parts():
@@ -371,7 +377,9 @@ def test_2008_crisis_write_off_cuts_investment_and_the_rule_cushions_it():
     """The crisis writes off crisis_loss x NW0 of bank net worth at crisis_time (outside the idt, so the run is the
     baseline before it). After it, leverage and the retail rate rise and investment falls; at a fixed 3 % rate the
     capital stock ends lower and inflation swings more than with the policy rule, which cuts the rate. (In the 7 Dec 2026
-    model the hit to investment is milder, -13 %, and the rule barely damps the inflation swing: 27 vs 28 points.)"""
+    model the hit to investment is milder, -13 %, and the rule barely damps the inflation swing: 27 vs 28 points.
+    10 Dec 2026, sticky prices: the rule's own run has a cycle, so each crisis run is compared with its own baseline;
+    the crisis moves inflation 1.34 points with the rule, 1.43 at the fixed rate.)"""
     import numpy as np
     from monetary.scenario import Scenario, build, run
     assert not any(l.startswith("B§Crisis") for l in build(Scenario()))
@@ -380,6 +388,7 @@ def test_2008_crisis_write_off_cuts_investment_and_the_rule_cushions_it():
     assert any(l.startswith("B_NW ") and l.endswith("-crisis_loss*NW0*I(Crisis)") for l in lines)
     fixed = dict(closed=False, rate_pct=3.9, step_pct=0)
     base, hit, rule = run(Scenario(**fixed)), run(Scenario(**fixed, crisis=True)), run(Scenario(closed=True, crisis=True))
+    rule_base = run(Scenario(closed=True))
     y = np.array(base["years"])
     S = lambda r, k: np.array(r["series"][k]["values"])
     before, after = y < 2.5, (y > 3.3) & (y < 6)
@@ -389,8 +398,8 @@ def test_2008_crisis_write_off_cuts_investment_and_the_rule_cushions_it():
     assert S(hit, "I(R_retail)")[after].max() > S(base, "I(R_retail)")[after].max() + 1.0
     assert S(hit, "I(Investment)")[after].min() < 0.9 * S(base, "I(Investment)")[after].min()
     assert S(hit, "I(Capital_Stock)")[-1] < 0.99 * S(base, "I(Capital_Stock)")[-1]
-    swing = lambda r: np.ptp(S(r, "I(CPI_filtered)")[after])
-    assert swing(rule) < swing(hit)
+    effect = lambda r, b: np.abs(S(r, "I(CPI_filtered)") - S(b, "I(CPI_filtered)"))[after].max()
+    assert effect(rule, rule_base) < effect(hit, base)
     assert S(rule, "I(R)")[after].min() < 2.8   # the rule cuts the rate in the crisis
 
 

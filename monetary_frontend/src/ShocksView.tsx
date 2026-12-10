@@ -32,6 +32,8 @@ const RATE_LIKE = ['rp', 'rpf', 'gz', 'pio', 'rf', 'mpr', 'md'];   // shocks who
 
 // Where the model misses, from the single-shock tests and the 2006-2025 runs (9 Dec 2026); see the README.
 const DIAGNOSIS: [string, string][] = [
+  ['10 Dec 2026: sticky prices, presets not refitted',
+    'The model now has Calvo price setting (P moves toward L_cons / HH_goods_supply with tau_P = −30/ln 0.82, indexed to inflation), so the first point below is addressed in the model. The fitted shock sizes are still those of the 9 Dec model: with them GDP fits better (shape 0.53 with the rule, 0.59 with the Euribor path) but inflation does not (−0.08 and −0.21). Import payments are no longer in the price level, so the energy, import-price and foreign shocks have no path to inflation. Next: refit the shock sizes and give P an import or energy share.'],
   ['Prices react at once and too strongly',
     'The price level is spending over goods (P = L_cons / Domestic_Demand) with no price stickiness. A change in nominal spending (from the rate, through C_star and investment) shows up in P within a quarter. With the rate following Euribor, the 2009 cut gives inflation near +10 % in 2010 and the 2022-23 hikes give −5 % in 2024. Place: B§P and the goods node: a sticky price (P moves toward spending/goods with a time constant, NAWM-II ξ ≈ 0.75 per quarter) with inventories absorbing the difference.'],
   ['Demand shocks move prices, not output',

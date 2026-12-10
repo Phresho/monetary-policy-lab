@@ -203,7 +203,11 @@ def model_map() -> dict:
 # Elements drawn outside every box that carry a current between sectors, and the box they belong to.
 OUTSIDE_AGENT = {"B_coup_bank": "Wholesale banks", "L§Forein_Cons": "Foreign Sector", "B§Forein_Cons": "Foreign Sector",
                  "C_NFA": "Foreign Sector", "R14": "Foreign Sector", "B§Tax_Expense": "Households", "B§Transfers": "Fiscal Authority",
-                 "Labour_Service": "Households", "B§New_loans": "Retail banks", "C_loans": "Retail banks", "R_repay": "Retail banks"}
+                 "Labour_Service": "Households", "B§New_loans": "Retail banks", "C_loans": "Retail banks", "R_repay": "Retail banks",
+                 "B§Government_decision": "Fiscal Authority"}
+# A source in series with a flow element carries the same current; where it is the part that reaches another box, the
+# flow is named after the element (10 Dec 2026: Government_decision sits between Government_Spending and n_revenue)
+SERIES_OF = {"B§Government_decision": "L§Government_Spending"}
 CARRIERS = {"inductor", "behavioural current", "current source"}   # elements whose current is a flow
 
 
@@ -264,7 +268,7 @@ def agent_flows() -> list[dict]:
         for a in net:
             if a == hub:
                 continue
-            mine = [(n, i) for n, i in members if agent[n] == a]
+            mine = [(SERIES_OF.get(n, n), i) for n, i in members if agent[n] == a]
             carriers = [(n, i) for n, i in mine if kind[n] in CARRIERS]
             if not carriers:   # only resistors: one flow, named after the hub's element
                 n, i = max(mine, key=lambda x: abs(x[1]))
