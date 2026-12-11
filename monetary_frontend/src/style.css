@@ -336,3 +336,37 @@ button.mode { border:0; cursor:pointer; } button.mode:hover:not(:disabled) { box
 .loop-bullet .lb-val { fill:var(--ink2); font-size:16px; text-anchor:middle; }
 .loop-bullet.off circle { fill:var(--muted); opacity:.6; }
 .pid-step g { cursor:pointer; } .pid-step g:hover path { fill:var(--ink); }
+
+/* Page switch in the top bar, and the NAWM-II validation page (NawmView: analysis only, one readable column) */
+.top-left { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.page-pick select { padding:5px 10px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:inherit; font-size:14px; font-weight:550; }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+.doc-page { max-width:1180px; margin:0 auto; padding:18px 24px 40px; }
+.doc-page h1 { font-size:24px; margin:0 0 8px; } .doc-page h2 { margin-top:0; } .doc-page h3 { font-size:15px; margin:14px 0 6px; }
+.doc-page p { margin:0 0 10px; max-width:88ch; } .doc-page ul { margin:0 0 10px; padding-left:20px; } .doc-page li { margin:3px 0; max-width:100ch; }
+.doc-page .changes { display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:0 24px; }
+.doc-page .table-wrap.tall { max-height:560px; }
+table.data.doc td, table.data.doc th { text-align:left; white-space:normal; vertical-align:top; }
+table.data.doc td:first-child { white-space:nowrap; }
+table.data td.good-num { color:var(--green-ink); font-weight:600; }
+.kpi-btn { text-align:left; font:inherit; color:inherit; cursor:pointer; } .kpi-btn.on { box-shadow:0 0 0 2px var(--blue); }
+.tagbar { display:flex; height:12px; border-radius:6px; overflow:hidden; gap:2px; margin:0 0 10px; } .tagbar span { min-width:4px; }
+.tag { display:inline-block; padding:0 8px; border:1.5px solid; border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap; }
+.chips .dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
+.doc-filter { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
+.doc-filter input { padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); min-width:240px; }
+
+/* NAWM-II page: the shock cards and model E's map */
+.linkish { background:none; border:none; padding:0; color:var(--blue); text-decoration:underline; cursor:pointer; font:inherit; margin-right:8px; }
+.nawm-shocks { display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:14px; margin:10px 0 14px; }
+.nawm-shock { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.nawm-shock h3 { margin-top:0; } .nawm-shock table { margin:6px 0 8px; }
+.grid3 { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:0 14px; }
+.nawm-map-host { margin-bottom:14px; } .nawm-map-host > h2, .nawm-map-host > p { padding:0 4px; }
+.nawm-tag { color:#fff; border-radius:99px; padding:1px 8px; font-size:12px; font-weight:600; background:var(--muted); margin-right:4px; }
+.nawm-tag.tag-NAWMII { background:var(--blue); } .nawm-tag.tag-approx { background:#c98500; } .nawm-tag.tag-meas { background:#199e70; }
+.out-panel { fill:var(--panel); stroke:var(--axis); stroke-width:1.5; }
+.out-title { font-size:15px; font-weight:600; fill:var(--ink); }
+.out-zero { stroke:var(--axis); stroke-width:1; }
+.out-data { fill:none; stroke:var(--ink); stroke-width:2.6; } .out-model { fill:none; stroke:#d95926; stroke-width:2.2; }
+.out-key { font-size:14px; fill:var(--muted); } .out-key .k-data { fill:var(--ink); } .out-key .k-model { fill:#d95926; }

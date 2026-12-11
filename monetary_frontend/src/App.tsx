@@ -6,6 +6,7 @@ import { RobustView } from './RobustView';
 import { ModelVars } from './ModelVars';
 import { RunLibrary, SimView } from './SimView';
 import { ShocksView } from './ShocksView';
+import { NawmView } from './NawmView';
 import { api } from './api';
 import { Marker } from './Chart';
 import { autoLabel, Catalogue, Run, SavedRun, Scenario } from './types';
@@ -20,6 +21,9 @@ function storedNum(key: string, dflt: number): number { try { const v = Number(l
 function storeNum(key: string, v: number) { try { localStorage.setItem(key, String(Math.round(v))); } catch { /* private window */ } }
 function stored(key: string, dflt: boolean): boolean { try { const v = localStorage.getItem(key); return v == null ? dflt : v === '1'; } catch { return dflt; } }
 function store(key: string, v: boolean) { try { localStorage.setItem(key, v ? '1' : '0'); } catch { /* private window */ } }
+// The two pages, picked in the top bar: the lab (its own model, tuning) and the NAWM-II validation (model E, analysis only)
+type Page = 'lab' | 'nawm2';
+const pageOfHash = (): Page => window.location.hash.startsWith('#nawm2') ? 'nawm2' : 'lab';   // #nawm2/<block or element> opens that part of E's drawing
 type RightTab = 'sim' | 'shocks' | 'freq' | 'robust' | 'flows' | 'vars';
 const RIGHT_TABS: [RightTab, string][] = [['sim', 'Simulation'], ['shocks', 'Shocks'], ['freq', 'Frequency'], ['robust', 'Robust control'], ['flows', 'Sector flows'], ['vars', 'Model variables']];
 
@@ -44,6 +48,9 @@ export default function App() {
   const [extra, setExtra] = useState('I(Exchange_rate)');
   // The page has three columns: settings (left), the circuit map (centre, always), results (right, in tabs)
   const [tab, setTab] = useState<RightTab>('sim');
+  const [page, setPage] = useState<Page>(pageOfHash);
+  useEffect(() => { const on = () => setPage(pageOfHash()); window.addEventListener('hashchange', on); return () => window.removeEventListener('hashchange', on); }, []);
+  const goPage = (p: Page) => { window.location.hash = p === 'nawm2' ? 'nawm2' : ''; setPage(p); window.scrollTo(0, 0); };
   const [home, setHome] = useState(0);   // the logo: the circuit map back to the overview
   const [locate, setLocate] = useState<{ key: string; seq: number }>();   // a result clicked on the right: shown on the map
   const [an, setAn] = useState<AnalysisResult>();
@@ -166,20 +173,29 @@ export default function App() {
     return out;
   }, [run, upy]);
 
-  if (!cat || !s) return <div className="startup">{error ? <p className="notice bad">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  const topbar = <header className="topbar">
+    <div className="top-left">
+      <button className="brand" onClick={() => { goPage('lab'); setHome(h => h + 1); }} title="Back to the system and control overview">
+        <span className="mark">%</span>Monetary Policy Lab</button>
+      <label className="page-pick"><span className="sr-only">Page</span>
+        <select value={page} onChange={e => goPage(e.target.value as Page)} aria-label="Page">
+          <option value="lab">Control lab (the lab's model)</option>
+          <option value="nawm2">NAWM-II validation (model E)</option>
+        </select></label>
+    </div>
+    <div className="top-actions">
+      {page === 'lab' && s && <span className={`mode ${s.closed ? 'closed' : 'open'}`}>{s.closed ? 'Closed loop: policy rule sets the rate' : 'Open loop: rate path given'}</span>}
+      {page === 'lab' && cat && <span className="muted small">solver: {cat.solver ?? 'not available'}</span>}
+      <label className="theme-pick small">Theme <select value={themeChoice} onChange={e => setThemeChoice(e.target.value as ThemeChoice)}>
+        <option value="auto">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select></label>
+    </div>
+  </header>;
+  if (page === 'nawm2') return <>{topbar}<NawmView/></>;
+  if (!cat || !s) return <>{topbar}<div className="startup">{error ? <p className="notice bad">{error}</p> : <p className="muted">Loading…</p>}</div></>;
   const nl = cat.netlist;
   return <>
-    <header className="topbar">
-      <button className="brand" onClick={() => setHome(h => h + 1)} title="Back to the system and control overview">
-        <span className="mark">%</span>Monetary Policy Lab</button>
-      <div className="top-actions">
-        <span className={`mode ${s.closed ? 'closed' : 'open'}`}>{s.closed ? 'Closed loop: policy rule sets the rate' : 'Open loop: rate path given'}</span>
-        <span className="muted small">solver: {cat.solver ?? 'not available'}</span>
-        <label className="theme-pick small">Theme <select value={themeChoice} onChange={e => setThemeChoice(e.target.value as ThemeChoice)}>
-          <option value="auto">System</option><option value="light">Light</option><option value="dark">Dark</option>
-        </select></label>
-      </div>
-    </header>
+    {topbar}
     <div className={`layout3${sideOpen ? '' : ' left-closed'}${rightOpen ? '' : ' right-closed'}${rightWide ? ' right-wide' : ''}`}
       style={{ '--lw': `${lwShown}px`, '--rw': `${rwShown}px` } as React.CSSProperties}>
       {!sideOpen ? <aside className="panel rail" aria-label="Settings (folded in)">

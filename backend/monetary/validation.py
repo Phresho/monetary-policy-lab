@@ -55,13 +55,39 @@ def year_of(t):
 def rate_path_expr(series: str = "euribor") -> str:
     """The quarterly rate path as a B-source expression in annual fractions: the 2006Q1 value plus a smooth step at the
     start of each later quarter (tanh over about 2 x STEP_W), so it works in LTspice and ngspice alike."""
-    v = [x / 100 for x in data()["series"][series]["values"]]
-    terms = [f"{v[0]:.6g}"]
+    return _steps([x / 100 for x in data()["series"][series]["values"]], RUN_IN)
+
+
+def _steps(v: list[float], t0: float, start: float | None = None, t_first: float = 0.0) -> str:
+    """v[0] (or `start`, then a smooth step to v[0] at t_first), then a smooth step at the start of each later quarter."""
+    terms = [f"{(v[0] if start is None else start):.6g}"]
+    if start is not None and abs(v[0] - start) > 1e-9:
+        terms.append(f"{v[0] - start:.6g}*0.5*(1+tanh((time-{t_first:g})/{STEP_W:g}))")
     for k in range(1, len(v)):
         d = v[k] - v[k - 1]
         if abs(d) > 1e-7:
-            terms.append(f"{d:.6g}*0.5*(1+tanh((time-{RUN_IN + k * Q:g})/{STEP_W:g}))")
+            terms.append(f"{d:.6g}*0.5*(1+tanh((time-{t0 + k * Q:g})/{STEP_W:g}))")
     return "+".join(terms)
+
+
+ECB_FIRST = 20.0   # rate "ecb": from the steady-state rate to the 2001Q1 rate around t = 20 (R(0) stays the steady 3.9 %)
+
+
+def ecb_path() -> list[float]:
+    """The ECB steering rate per quarter, 2001Q1-2025Q4 (run-in and data), annual fractions."""
+    d = data()
+    return [x / 100 for x in d["runin"]["ecb"] + d["series"]["ecb"]["values"]]
+
+
+def set_ecb_rate(lines: list[str]) -> None:
+    """Rate "ecb", the open loop: B§R is the ECB's steering rate over the whole run, the run-in (2001-2005) included,
+    with no rule anywhere. It starts at the netlist's open-loop rate (the steady state, 3.9 %) and moves to the 2001Q1
+    rate around t = ECB_FIRST; each later quarter starts at t = k x 30. Needs the open-loop netlist."""
+    from . import netlist as nl
+    i = nl._index(lines, "B§R 0 0 ")
+    if "V(n_rate)" in lines[i]:
+        raise ValueError(f"rate 'ecb' needs the open loop: {lines[i]!r}")
+    lines[i] = f"B§R 0 0 I ={_steps(ecb_path(), 0.0, start=nl.R_PRE, t_first=ECB_FIRST)}"
 
 
 def set_data_rate(lines: list[str], series: str = "euribor") -> None:
@@ -202,6 +228,16 @@ PRESETS = {
         ("pf", 40.0, 2021.5, 6, "2021-22: import prices up (gas, supply chains; at the fit's bound)"),
     ],
 }
+
+
+def fit_ecb() -> dict | None:
+    """The open-loop fit on the ECB steering rate (fit.py, model/data/fit_ecb_open_loop.json): shocks, parameters and
+    persistence factors, as scenario fields; None before the fit has run."""
+    p = DATA.parent / "fit_ecb_open_loop.json"
+    if not p.exists():
+        return None
+    sc = json.loads(p.read_text(encoding="utf-8"))["scenario"]
+    return {"shocks": [dict(w, note="") for w in sc["shocks"]], "constants": sc["constants"], "shock_tau": sc["shock_tau"]}
 
 
 def preset(rate_source: str = "rule") -> list[dict]:

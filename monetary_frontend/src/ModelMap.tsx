@@ -16,7 +16,8 @@ import { sectorColor, Theme, useTheme, withAlpha } from './viz';
 // The current sources drawn outside the plant boxes are imported variables, shown in a dashboard below the map.
 // Nothing is plotted until a port, element, instrument or tile is clicked.
 
-interface El { name: string; ref: string; symbol: string; kind: string; rot: string; x: number; y: number; pins: number[][]; sector: string | null; expr: string; nodes: string[] }
+interface El { name: string; ref: string; symbol: string; kind: string; rot: string; x: number; y: number; pins: number[][]; sector: string | null; expr: string; nodes: string[];
+  nawm?: { tag: string; note: string } | null }   // model E only: the element's NAWM-II reference
 interface Rect { x1: number; y1: number; x2: number; y2: number; title: string | null }
 interface Txt { x: number; y: number; align: string; size: number; text: string }
 interface Flow { element: string; ref: string; kind: string; from: string; to: string; node: string; steady: number }
@@ -178,7 +179,7 @@ const kindColor = (t: Theme): Record<string, string> => ({ resistor: t.ink2, ind
 const pretty = (s: string) => s.replace(/_/g, ' ');
 
 // Glyphs in LTspice symbol coordinates, between the symbol's pins (see backend/monetary/schematic.py PINS).
-function Glyph({ symbol }: { symbol: string }) {
+export function Glyph({ symbol }: { symbol: string }) {
   switch (symbol) {
     case 'res': return <path d="M16 16 V30 L28 36 L4 44 L28 52 L4 60 L28 68 L4 76 L16 82 V96"/>;
     case 'ind': case 'ind2': return <path d="M16 16 V28 a7 7 0 0 1 0 14 a7 7 0 0 1 0 14 a7 7 0 0 1 0 14 a7 7 0 0 1 0 14 V96"/>;
@@ -188,7 +189,7 @@ function Glyph({ symbol }: { symbol: string }) {
     default: return <><path d="M0 0 V16 M0 64 V80 M0 16 L24 40 L0 64 L-24 40 Z"/><path d="M0 26 V52 M-6 46 L0 54 L6 46" strokeWidth={2.5}/></>;
   }
 }
-const transform = (e: El) => `translate(${e.x} ${e.y})${e.rot.startsWith('M') ? ' scale(-1 1)' : ''} rotate(${Number(e.rot.slice(1))})`;
+export const transform = (e: { x: number; y: number; rot: string }) => `translate(${e.x} ${e.y})${e.rot.startsWith('M') ? ' scale(-1 1)' : ''} rotate(${Number(e.rot.slice(1))})`;
 
 // two hex colours blended (an opaque tint for the cover of a closed box)
 const mix = (a: string, b: string, k: number) => { const p = (h: string) => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
@@ -308,10 +309,14 @@ const DOT_D = 24, DOT_MAX_PX = 6, DOT_MIN_PX = 1.5;    // diameter of a moving d
 const sized = (du: number, unit: number, maxPx: number) => Math.min(du, maxPx * unit);   // unit: drawing units per pixel
 
 // draft: the settings being edited (the ECB block shows its gains live); onGain: the ▲ ▼ steps in the K boxes
-export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, vars, locate, home = 0, onLoop, draft, onGain }: { scenario: unknown; closed: boolean; run?: SavedRun; busy?: boolean; expectSec?: number; vars?: ReactNode; locate?: { key: string; seq: number }; home?: number; onLoop?: (closed: boolean) => void;
+export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, vars, locate, home = 0, onLoop, draft, onGain, source = 'lab', shockPreview, outputs, onDisturbance, onOutput }: { source?: 'lab' | 'nawm2'; shockPreview?: ShockShape;
+  outputs?: { title: string; years: number[]; data: number[]; model: number[] }[]; onDisturbance?: () => void; onOutput?: () => void; scenario: unknown; closed: boolean; run?: SavedRun; busy?: boolean; expectSec?: number; vars?: ReactNode; locate?: { key: string; seq: number }; home?: number; onLoop?: (closed: boolean) => void;
   draft?: Scenario; onGain?: (patch: Partial<Scenario>) => void }) {
   const t = useTheme();
   const KIND = kindColor(t);
+  // 'nawm2': model E on the NAWM-II page, read-only: its own map and its one validation run (shaped disturbances in, the
+  // validation graphs out); no tuning, no transfer functions
+  const ro = source === 'nawm2', apiBase = ro ? '/nawm2' : '';
   const sc = scenario as Scenario | undefined;
   const live = draft ?? sc;   // the gains, target and r* shown in the loop: the settings being edited
   const hasShocks = !!live?.shocks?.length;
@@ -340,7 +345,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   const [tf, setTf] = useState<TF>();
   const [tfBusy, setTfBusy] = useState(false);
   const [tfError, setTfError] = useState('');
-  const [ctrlDrawing, setCtrlDrawing] = useState(false);
+  const [ctrlDrawing, setCtrlDrawing] = useState(ro);   // model E: its rule is not a PID, so the drawing
   const [busView, setBusView] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   // a point on the page -> a point in the map panel (for the cards and the shock preview, which sit where you click or hover)
@@ -365,13 +370,13 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   vbRef.current = vb;
 
   useEffect(() => {
-    api<MapData>('/model/map').then(setM).catch(e => setError(String(e.message ?? e)));
-    api<DashVar[]>('/dashboard').then(setDash).catch(() => undefined);
-  }, []);
+    api<MapData>(`${apiBase}/model/map`).then(setM).catch(e => setError(String(e.message ?? e)));
+    api<DashVar[]>(`${apiBase}/dashboard`).then(setDash).catch(() => undefined);
+  }, [apiBase]);
   useEffect(() => {   // the dashboard values of the active run
     if (!run) return;
     let live = true;
-    api<DashVals>('/dashboard/values', scenario).then(v => { if (live) setVals(v); }).catch(() => undefined);
+    api<DashVals>(`${apiBase}/dashboard/values`, scenario).then(v => { if (live) setVals(v); }).catch(() => undefined);
     return () => { live = false; };
   }, [run, scenario]);
   const rects = useMemo(() => Object.fromEntries((m?.rects ?? []).filter(r => r.title).map(r => [r.title!, r])), [m]);
@@ -390,7 +395,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   useEffect(() => {
     if (busy || !run) return;
     let live = true;
-    api<WireFlow>('/wireflow', scenario).then(r => { if (live) { setWf(r); setWfError(''); } })
+    api<WireFlow>(`${apiBase}/wireflow`, scenario).then(r => { if (live) { setWf(r); setWfError(''); } })
       .catch(e => { if (live) { setWf(undefined); setWfError(String(e instanceof Error ? e.message : e)); } });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -494,7 +499,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   // the dashed region around controller, rate path and plant, and the feedback line below it
   // the region around central bank, rate path and economy (no longer drawn; it sets where the feedback line runs)
   const regionOf = (p: Box, ly: LoopLy): Box => { const y1 = Math.min(ly.ctrl.y, p.y) - 60, y2 = Math.max(ly.rate.y + ly.rate.h, p.y + p.h) + 80; return { x: ly.ctrl.x - 40, y: y1, w: p.x + p.w + 40 - (ly.ctrl.x - 40), h: y2 - y1 }; };
-  const loopView = (p: Box, ly: LoopLy, outOpen = false): Box => { const r = regionOf(p, ly), o = outputBox(p, outOpen), y1 = Math.min(r.y - 230, o.y - 60), y2 = Math.max(r.y + r.h + 170, o.y + o.h + 170); return { x: TGT_X - 80, y: y1, w: o.x + o.w + 40 - (TGT_X - 80), h: y2 - y1 }; };
+  const loopView = (p: Box, ly: LoopLy, outOpen = false): Box => { const r = regionOf(p, ly), o = outputBox(p, outOpen), y1 = Math.min(r.y - 230, o.y - 60), y2 = Math.max(r.y + r.h + 170, o.y + o.h + 170); return { x: TGT_X - 80, y: y1, w: o.x + o.w + 40 + (ro && outputs ? 560 : 0) - (TGT_X - 80), h: y2 - y1 }; };
 
   // ---------------------------------------------------------------- camera
   const view = useCallback((b: Box, k = 0.06): VB => {
@@ -721,7 +726,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
       const tk = traceKey(q.sel), want = `${scenarioKey}|${tk ?? ''}`;
       if (!tk || q.sk === want) continue;
       setPins(ps => ps.map(o => o.key === q.key ? { ...o, busy: true, sk: want } : o));
-      api<Trace>('/trace', { scenario, element: tk }).then(r => setPins(ps => ps.map(o => o.key === q.key && o.sk === want ? { ...o, trace: r, busy: false } : o)))
+      api<Trace>(`${apiBase}/trace`, { scenario, element: tk }).then(r => setPins(ps => ps.map(o => o.key === q.key && o.sk === want ? { ...o, trace: r, busy: false } : o)))
         .catch(() => setPins(ps => ps.map(o => o.key === q.key && o.sk === want ? { ...o, trace: undefined, busy: false } : o)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -729,7 +734,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   useEffect(() => {
     if (!traceOf) { setTrace(undefined); return; }
     let live = true; setTrace(undefined); setTraceBusy(true);
-    api<Trace>('/trace', { scenario, element: traceOf }).then(r => { if (live) setTrace(r); }).catch(() => { if (live) setTrace(undefined); }).finally(() => { if (live) setTraceBusy(false); });
+    api<Trace>(`${apiBase}/trace`, { scenario, element: traceOf }).then(r => { if (live) setTrace(r); }).catch(() => { if (live) setTrace(undefined); }).finally(() => { if (live) setTraceBusy(false); });
     return () => { live = false; };
   }, [traceOf, scenario]);
 
@@ -775,13 +780,14 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
   }, [locate?.seq, m]);
   const shockKey = JSON.stringify([live?.shocks, live?.shock_vintage, live?.shock_smooth, live?.t_stop]);
   useEffect(() => {   // the shapes of the loaded shocks, for the preview on the shock arrow
+    if (ro) { setShockShape(shockPreview); return; }
     if (!hasShocks || !live) { setShockShape(undefined); return; }
     let ok = true;
     api<ShockShape>('/shocks/shape', { shocks: live.shocks, shock_vintage: live.shock_vintage ?? 'wp2200', shock_smooth: live.shock_smooth ?? 5, t_stop: live.t_stop ?? 1600 })
       .then(r => { if (ok) setShockShape(r); }).catch(() => { if (ok) setShockShape(undefined); });
     return () => { ok = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shockKey]);
+  }, [shockKey, ro, shockPreview]);
   useEffect(() => { if (!pulse) return; const id = window.setTimeout(() => setPulse(undefined), 4500); return () => window.clearTimeout(id); }, [pulse]);
 
   if (error) return <p className="notice bad">{error}</p>;
@@ -903,7 +909,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
       const vw = r.x2 - r.x1 + 80, vh = r.y2 - r.y1 + 80, iw = b.w - 12, ih = b.h - HEAD - 8, k = Math.max(vw / iw, vh / ih);
       innerSvg = <><svg x={b.x + 6} y={b.y + HEAD + 2} width={iw} height={ih - (id === 'Controller' ? 26 : 0)} viewBox={`${r.x1 - 40} ${r.y1 - 40} ${vw} ${vh}`} preserveAspectRatio="xMidYMid meet" className="inner-circuit">
         {bbOp(BB / (k * px)) > 0 && <rect x={r.x1 - 40} y={r.y1 - 40} width={vw} height={vh} fill="url(#breadboard)" opacity={bbOp(BB / (k * px))} pointerEvents="none"/>}{circuit(dr!, k)}</svg>
-        {id === 'Controller' && <text x={b.x + 16} y={b.y + b.h - 14} fontSize={15} className="link-txt" data-ctrlview="1">PID diagram</text>}</>;
+        {id === 'Controller' && !ro && <text x={b.x + 16} y={b.y + b.h - 14} fontSize={15} className="link-txt" data-ctrlview="1">PID diagram</text>}</>;
     }
     return <g key={id} className={'blk' + (isOpen ? ' open' : '') + (selected ? ' sel' : '') + (hl ? ' focus' : '') + (fig ? ' fig' : '') + (offLoop ? ' offloop' : '')} data-block={id}
       onPointerEnter={() => setHover(id)} onPointerLeave={() => setHover(h => h === id ? undefined : h)}>
@@ -918,7 +924,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
             className="plant-bar" style={{ fill: mix(fig.fill, fig.stroke, 0.55), stroke: c, strokeWidth: selected ? 2.2 : 1.2 }}/>
         </>}
         <text x={b.x + b.w / 2} y={b.y + barH + (b.h - barH) / 2 - 8} textAnchor="middle" fontSize={Math.min(27, (b.w - 24) / (title[0].length * 0.56))} className="fig-title">{title[0]}</text>
-        <text x={b.x + b.w / 2} y={b.y + barH + (b.h - barH) / 2 + 22} textAnchor="middle" fontSize={id === PLANT ? 17 : 19} style={{ fill: fig.sub }}>{offLoop ? 'out of the loop' : id === 'Controller' && live ? `Kp ${+live.kp.toFixed(3)} · Ki ${+live.ki.toFixed(3)} · Kd ${+live.kd.toFixed(2)}` : title[1]}</text>
+        <text x={b.x + b.w / 2} y={b.y + barH + (b.h - barH) / 2 + 22} textAnchor="middle" fontSize={id === PLANT ? 17 : 19} style={{ fill: fig.sub }}>{offLoop ? 'out of the loop' : id === 'Controller' && ro ? 'φ_R 0.93 · φ_Π 2.74' : id === 'Controller' && live ? `Kp ${+live.kp.toFixed(3)} · Ki ${+live.ki.toFixed(3)} · Kd ${+live.kd.toFixed(2)}` : title[1]}</text>
       </> : <>
         <path d={`M${b.x} ${b.y + HEAD} V${b.y + 6} Q${b.x} ${b.y} ${b.x + 6} ${b.y} H${b.x + b.w - 6} Q${b.x + b.w} ${b.y} ${b.x + b.w} ${b.y + 6} V${b.y + HEAD} Z`} style={{ fill: fig ? fig.fill : withAlpha(c, 0.3), stroke: c, strokeWidth: 1.2 }}/>
         <text x={b.x + 12} y={b.y + HEAD / 2} dominantBaseline="central" fontSize={Math.min(Math.max(13 * px, 15), HEAD * 0.62)} className="blk-title">{title ? `${title[0]} ${title[1]}` : id}</text>
@@ -1016,6 +1022,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           <h3>{el.ref}</h3>
           <p className="muted small">{el.kind}{el.sector ? ` · ${disp(blockOfDrawing(el.sector))}` : ' · imported variable'} · <code>{el.name}</code></p>
           {el.nodes.length > 0 && <p className="small">Nodes: <code>{el.nodes.join(' → ')}</code></p>}
+          {el.nawm && <p className="small"><span className={`nawm-tag tag-${el.nawm.tag.replace(/[^a-z]/gi, '')}`}>{({ 'NAWM-II': 'NAWM-II equation', approx: 'Approximated', own: 'Own addition', meas: 'Measurement' } as Record<string, string>)[el.nawm.tag] ?? el.nawm.tag}</span> {el.nawm.note}</p>}
           <pre className="expr">{el.expr || '—'}</pre>
           {dashOf(el.name)?.readers.length ? <p className="small">Read by: {dashOf(el.name)!.readers.map(r => `${r.ref}${r.sector ? ` (${blockOfDrawing(r.sector)})` : ''}`).join(', ')}</p> : null}
           {busy ? <p className="muted note">Simulating the current scenario for this tr…</p>
@@ -1026,7 +1033,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
                   : <Chart xSuffix={ySuf} title={tr.trace} unit={el.kind === 'inductor' || el.kind.includes('current') ? 'current (flow)' : 'value'} height={150} markers={nowMark} now={nowAt}
                     lines={[{ name: tr.trace, x: wTr!.x, y: wTr!.y, color: KIND[el.kind] ?? t.inflation }]}/>;
               })()
-            : <p className="muted note">No tr for this element.</p>}
+            : <p className="muted note">{ro ? 'Model E is shown, not simulated, on this page: its runs against the data are below.' : 'No tr for this element.'}</p>}
         </> : selBlock ? <>
           <h3>{TITLE[selBlock] ? `${TITLE[selBlock][0]} ${TITLE[selBlock][1]}` : selBlock}</h3>
           {INFO[selBlock] && <><p className="muted small">{INFO[selBlock].role}</p><p className="small">{INFO[selBlock].about}</p></>}
@@ -1071,13 +1078,13 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
         {whole ? <span className="crumbs"><b>Whole circuit</b></span> : <nav className="crumbs" aria-label="Layers">{crumbs.map((p, i) => <span key={p}>{i > 0 && <span className="sep">›</span>}
           <button className={'link-btn' + (i === crumbs.length - 1 ? ' here' : '')} onClick={() => crumb(i)}>{p}</button></span>)}</nav>}
         <div className="map-tools">
-          <button className={`mode ${closed ? 'closed' : 'open'}`} disabled={!onLoop} onClick={() => onLoop?.(!closed)} title={closed ? 'Click to open the loop (the rate follows the given path)' : 'Click to close the loop (the central bank’s rule sets the rate)'}>{closed ? 'closed loop' : 'open loop'} ⇄</button>
-          <div className="win" role="group" aria-label="Time window">
+          {!ro && <button className={`mode ${closed ? 'closed' : 'open'}`} disabled={!onLoop} onClick={() => onLoop?.(!closed)} title={closed ? 'Click to open the loop (the rate follows the given path)' : 'Click to close the loop (the central bank’s rule sets the rate)'}>{closed ? 'closed loop' : 'open loop'} ⇄</button>}
+          {<div className="win" role="group" aria-label="Time window">
             <span className="small">Time</span>
             <input type="range" min={0} max={T_END} step={0.25} value={win[0]} aria-label="From (years)" onChange={e => { const v = Math.min(Number(e.target.value), win[1] - 0.25); setWin([v, win[1]]); }}/>
             <input type="range" min={0} max={T_END} step={0.25} value={win[1]} aria-label="To (years)" onChange={e => { const v = Math.max(Number(e.target.value), win[0] + 0.25); setWin([win[0], v]); }}/>
             <output className="small">{calendar ? `${(win[0] + yOff).toFixed(1)}–${(win[1] + yOff).toFixed(1)}` : `${win[0].toFixed(1)}–${win[1].toFixed(1)} yr`}</output>
-          </div>
+          </div>}
           <div className="segmented small-seg" role="group" aria-label="Cables between the agents">
             <button className={busView ? 'active' : ''} onClick={() => setBusView(true)} title="One bus per quantity (money; goods and labour services) between the agents">Buses</button>
             <button className={!busView ? 'active' : ''} onClick={() => setBusView(false)} title="The wires as in your LTspice drawing">Wires</button>
@@ -1088,7 +1095,7 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           <button className="ghost" onClick={() => whole ? showWhole(true) : flyTo(view(focusBoxOf(open.includes(PLANT) ? PLANT : undefined, open), 0.03))} title="Show everything">Fit</button>
         </div>
       </div>
-      <div className="timebar" role="group" aria-label="Simulation time">
+      {<div className="timebar" role="group" aria-label="Simulation time">
         {busy ? <>
           <span className="small tb-label">Simulating…</span>
           <div className="tb-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(elapsed / expectSec, 0.95) * 100)}>
@@ -1104,8 +1111,9 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           {wf && !plantOpen && <span className="small tb-hint">open the economy (+) to see the currents</span>}
           {wfError && <span className="small tb-error" title={wfError}>{/404|Not Found/i.test(wfError) ? 'The server is older than this page: restart start_monetary.cmd to see the currents.' : `Currents not available: ${wfError}`}</span>}
         </>}
-      </div>
-      <p className="muted note">+ opens a block · click a flow (f), effort (e), element or loop signal to plot it · ctrl-click two for a transfer function</p>
+      </div>}
+      <p className="muted note">{ro ? '+ opens a block · click a flow (f), effort (e), element or loop signal to plot it (model E\'s validation run, 2001–2025) and for its NAWM-II reference · nothing here is tunable'
+        : '+ opens a block · click a flow (f), effort (e), element or loop signal to plot it · ctrl-click two for a transfer function'}</p>
       <svg ref={svg} className="schem blockmap" viewBox={vb.join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label="Circuit map"
         onPointerDown={e => { if (e.button === 0) drag.current = { x: e.clientX, y: e.clientY, vb, moved: false }; }}
         onPointerMove={e => {
@@ -1124,8 +1132,8 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           const tg = hit?.closest('[data-toggle]'), elh = hit?.closest('[data-el]'), pm = hit?.closest('[data-port]'), wn = hit?.closest('[data-node]'), ins = hit?.closest('[data-instr]'), bl = hit?.closest('[data-block]');
           if (hit?.closest('[data-pid]')) return;   // the PID figure handles its own clicks
           if (hit?.closest('[data-loopswitch]')) { onLoop?.(!closed); return; }   // a switch opens or closes the loop
-          if (hit?.closest('[data-ctrlview]')) { setCtrlDrawing(v => !v); return; }
-          if (e.ctrlKey || e.metaKey) {   // ctrl-click: pick a flow for the transfer function
+          if (hit?.closest('[data-ctrlview]')) { if (!ro) setCtrlDrawing(v => !v); return; }
+          if (!ro && (e.ctrlKey || e.metaKey)) {   // ctrl-click: pick a flow for the transfer function
             const carrier = pm && pm.getAttribute('data-q') !== 'e' ? (() => { const [box, node] = pm.getAttribute('data-port')!.split('|');
               return m!.elements.find(x => x.nodes.includes(node) && (x.sector === box || (!!x.sector && within(box, x.sector))) && ['inductor', 'behavioural current', 'current source'].includes(x.kind))?.name; })() : undefined;
             const picked = elh ? elh.getAttribute('data-el')! : ins ? INSTR_EL[ins.getAttribute('data-instr')!] : carrier;
@@ -1137,6 +1145,8 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
           else if (elh) setSel({ type: 'el', id: elh.getAttribute('data-el')! });
           else if (pm) setSel({ type: 'port', id: pm.getAttribute('data-port')!, q: pm.getAttribute('data-q') === 'e' ? 'e' : 'f' });
           else if (wn && wn.getAttribute('data-node')) setSel({ type: 'node', id: wn.getAttribute('data-node')!, q: 'f' });
+          else if (ins && ro && ins.getAttribute('data-instr') === 'd') onDisturbance?.();
+          else if (ins && ro && ins.getAttribute('data-instr') === 'out') onOutput?.();
           else if (ins) { const id = ins.getAttribute('data-instr')!; setSel(id === 'rpath' ? { type: 'instr', id: 'u' } : id === 'd' ? { type: 'el', id: 'B§Shock' } : id === 'pi*' ? { type: 'el', id: 'B§Target_CPI' } : id === 'pi' ? { type: 'el', id: 'B§CPI_filtered' } : id === 'P' ? { type: 'el', id: 'B§P' } : { type: 'instr', id }); }
           else if (bl) setSel({ type: 'block', id: bl.getAttribute('data-block')! });
           else setSel(undefined);
@@ -1176,7 +1186,22 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
             </g>
             {hasShocks && <g data-instr="d" className={"figsig dist" + pickCls(INSTR_EL["d"])} onPointerEnter={e => setShockTip(panelPos(e.clientX, e.clientY))} onPointerMove={e => setShockTip(panelPos(e.clientX, e.clientY))} onPointerLeave={() => setShockTip(undefined)}>
               <path d={`M${dx - 30} ${P.y - 200} H${dx + 30} V${P.y} H${dx - 30} Z`} fill="transparent"/>{L(`M${dx} ${P.y - 190} V${P.y}`, ' red')}{sym(dx, P.y - 100, 'd', true)}
-              {lab(dx - 14, P.y - 140, `${live!.shocks!.length} shock window${live!.shocks!.length > 1 ? 's' : ''}`, 'figlab red', 'end')}</g>}
+              {lab(dx - 14, P.y - 140, ro ? 'shaped disturbances' : `${live!.shocks!.length} shock window${live!.shocks!.length > 1 ? 's' : ''}`, 'figlab red', 'end')}</g>}
+            {ro && outputs && (() => {   // model E: the loop's output, the validation graphs (data against the model, 2006-2025)
+              const x0 = O.x + O.w + 110, w = 400, h = 118, gap = 22, y0 = O.y + O.h / 2 - (outputs.length * h + (outputs.length - 1) * gap) / 2;
+              return <g className="figsig" data-instr="out"><title>Model E against euro-area data, 2006–2025 (the validation). Click for the full figures.</title>
+                <path d={`M${O.x + O.w} ${O.y + O.h / 2 + 30} H${x0 - 30}`} className="figline" markerEnd="url(#fig-ah)"/>
+                {outputs.map((g, i) => { const y = y0 + i * (h + gap), all = [...g.data, ...g.model].filter(Number.isFinite), lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
+                  const X = (yr: number) => x0 + 12 + ((yr - g.years[0]) / (g.years[g.years.length - 1] - g.years[0])) * (w - 24), Y = (v: number) => y + h - 12 - ((v - lo) / span) * (h - 40);
+                  const line = (v: number[]) => v.map((a, k) => `${X(g.years[k])},${Y(a)}`).join(' ');
+                  return <g key={g.title}>
+                    <rect x={x0} y={y} width={w} height={h} rx={8} className="out-panel"/>
+                    <text x={x0 + 12} y={y + 20} className="out-title">{g.title}</text>
+                    {lo < 0 && hi > 0 && <line x1={x0 + 12} x2={x0 + w - 12} y1={Y(0)} y2={Y(0)} className="out-zero"/>}
+                    <polyline points={line(g.data)} className="out-data"/><polyline points={line(g.model)} className="out-model"/>
+                  </g>; })}
+                <text x={x0} y={y0 + outputs.length * (h + gap) + 6} className="out-key"><tspan className="k-data">━ data</tspan>  <tspan className="k-model">━ model E</tspan>  · validation 2006–2025</text>
+              </g>; })()}
             <g data-instr="P" className={"figsig" + pickCls(INSTR_EL["P"])}>{L(`M${P.x + P.w} ${O.y + O.h / 2} H${O.x}`)}{sym((P.x + P.w + O.x) / 2, O.y + O.h / 2, 'P')}</g>
             <g data-instr="pi" className={"figsig" + pickCls(INSTR_EL["pi"])}>
               {closed ? <><path d={`M${O.x + O.w / 2} ${O.y + O.h} V${fbY} H${swx + 24}`} className="figline"/>{L(`M${swx - 24} ${fbY} H${SUM.x} V${SUM.y + SUM.r}`)}</>
@@ -1342,13 +1367,13 @@ export function ModelMap({ scenario, closed, run, busy = false, expectSec = 12, 
         {detail(q.sel, q.trace, q.busy, x => x ? setPins(ps => ps.map(o => o.key === q.key ? { ...o, sel: x } : o)) : setPins(ps => ps.filter(o => o.key !== q.key)))}
       </aside>)}
       {shockTip && shockShape && <div className="shock-tip" style={{ left: shockTip[0] + 16, top: shockTip[1] + 16 }} role="tooltip">
-        <b>Shocks loaded</b>
+        <b>{ro ? 'Shaped disturbances (fitted windows, 2006–2025)' : 'Shocks loaded'}</b>
         {shockShape.shocks.map((x, k) => { const lo = Math.min(0, ...x.values), hi = Math.max(0, ...x.values), span = hi - lo || 1, n = x.values.length;
           const pts = x.values.map((v, i) => `${(i / (n - 1)) * 200},${40 - ((v - lo) / span) * 36 - 2}`).join(' '), z = 40 - ((0 - lo) / span) * 36 - 2;
           return <div key={x.id} className="st-row"><span>{x.name}</span>
             <svg width={200} height={40} viewBox="0 0 200 40"><line x1={0} x2={200} y1={z} y2={z} className="st-zero"/><polyline points={pts} style={{ stroke: t.sectors[k % t.sectors.length] }} className="st-line"/></svg>
-            <small>{(Math.abs(hi) >= Math.abs(lo) ? hi : lo).toFixed(2)} {['rp', 'rpf', 'gz', 'pio', 'rf', 'mpr', 'md'].includes(x.id) ? 'pp' : '%'}</small></div>; })}
-        <small className="muted">x(t) over the run ({(shockShape.years[shockShape.years.length - 1]).toFixed(0)} yr); edit them in the Shocks tab</small>
+            <small>{(Math.abs(hi) >= Math.abs(lo) ? hi : lo).toFixed(ro ? 3 : 2)} {ro ? '' : ['rp', 'rpf', 'gz', 'pio', 'rf', 'mpr', 'md'].includes(x.id) ? 'pp' : '%'}</small></div>; })}
+        <small className="muted">{ro ? 'Deterministic windows, timing and sign from the narrative; click for the shapes' : `x(t) over the run (${(shockShape.years[shockShape.years.length - 1]).toFixed(0)} yr); edit them in the Shocks tab`}</small>
       </div>}
     </div>
   </div>;

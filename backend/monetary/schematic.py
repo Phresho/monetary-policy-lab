@@ -176,10 +176,11 @@ def links(d: dict, exprs: dict[str, str]) -> list[dict]:
     return [{"from": a, "to": b, "kind": k, "via": sorted(v)} for (a, b, k), v in sorted(out.items())]
 
 
-def model_map() -> dict:
-    """Everything the front end draws."""
-    d = parse()
-    lines = nl.read_model()
+def model_map(asc: Path = ASC, lines: list[str] | None = None, currents: dict[str, float] | None = None) -> dict:
+    """Everything the front end draws: the lab's model by default; another drawing and netlist (model E, nawm2.py) with
+    its own currents for the flows between the agents."""
+    d = parse(asc)
+    lines = nl.read_model() if lines is None else lines
     exprs = {l.split()[0]: l.split(None, 3)[3] if len(l.split(None, 3)) > 3 else "" for l in lines if l and not l.startswith((".", "*"))}
     nodes = {l.split()[0]: l.split()[1:3] for l in lines if l and not l.startswith((".", "*")) and l[0] not in "Kk"}
     sectors = sorted({r["title"] for r in d["rects"] if r["title"]})
@@ -189,7 +190,7 @@ def model_map() -> dict:
         "bounds": [min(xs) - 200, min(ys) - 200, max(xs) + 200, max(ys) + 200],
         "wires": d["wires"],
         "flags": [{**f, "ground": f["name"] == "0"} for f in d["flags"]],
-        "rects": d["rects"], "sectors": sectors, "links": links(d, exprs), "flows": agent_flows(),
+        "rects": d["rects"], "sectors": sectors, "links": links(d, exprs), "flows": agent_flows(d, lines, currents),
         "wire_nodes": wire_nodes(d, nodes),
         "texts": [t for t in d["texts"] if not t["directive"]],
         "elements": [{"name": s["name"], "ref": s["ref"], "symbol": s["symbol"], "kind": s["kind"], "rot": s["rot"],
@@ -229,7 +230,7 @@ def _steady_currents() -> dict[str, float]:
     return {k: float(v[0]) for k, v in tr.items() if k.startswith("I(")}
 
 
-def agent_flows() -> list[dict]:
+def agent_flows(d: dict | None = None, model_lines: list[str] | None = None, cur: dict[str, float] | None = None) -> list[dict]:
     """Every flow between two boxes, read from the netlist at the steady state of the default scenario.
 
     At every node where elements of two or more boxes meet, the hub is the box with the most current-carrying elements
@@ -238,13 +239,13 @@ def agent_flows() -> list[dict]:
     and abroad take). Each element of another box on that node is a flow between that box and the hub, in the direction its
     steady-state current runs. Current-carrying elements are used; a box that touches the node only through a
     resistor (R2, R8 on the loan node N019) gets one flow named after the hub's own element (Retail_loan)."""
-    d = parse()
+    d = parse() if d is None else d
     agent = {s["name"]: s["sector"] or OUTSIDE_AGENT.get(s["name"]) for s in d["symbols"]}
     kind = {s["name"]: s["kind"] for s in d["symbols"]}
     ref = {s["name"]: s["ref"] for s in d["symbols"]}
-    lines = [l for l in nl.read_model() if l and not l.startswith((".", "*")) and l[0] not in "Kk"]
+    lines = [l for l in (nl.read_model() if model_lines is None else model_lines) if l and not l.startswith((".", "*")) and l[0] not in "Kk"]
     nodes = {l.split()[0]: l.split()[1:3] for l in lines}
-    cur = _steady_currents()
+    cur = _steady_currents() if cur is None else cur
     current = lambda name: cur.get(f"I({name.split('§')[-1]})", 0.0)
     into: dict = {}   # node -> [(element, current into the node)]
     for name, (n1, n2) in nodes.items():
@@ -299,11 +300,12 @@ DASH_GROUPS = {   # the signal-only sources outside the plant boxes, by what the
 }
 
 
-def dashboard() -> list[dict]:
+def dashboard(m: dict | None = None, constants: set | dict | None = None) -> list[dict]:
     from .scenario import CONSTANTS
     """Every signal-only source (both nodes ground or unconnected) outside the plant and loop boxes: the variables the
     plant imports. With its group, expression, and the elements that read it (and where they sit)."""
-    m = model_map()
+    m = model_map() if m is None else m
+    constants = CONSTANTS if constants is None else constants
     group_of = {r: g for g, refs in DASH_GROUPS.items() for r in refs}
     exprs = {e["name"]: e["expr"] for e in m["elements"]}
     readers: dict[str, list[dict]] = {}
@@ -316,6 +318,6 @@ def dashboard() -> list[dict]:
         if e["sector"] in PLANT_BOXES or e["sector"] in LOOP_BOXES or not signal_only or e["kind"] not in ("behavioural current", "current source"):
             continue
         out.append({"name": e["name"], "ref": e["ref"], "group": group_of.get(e["ref"], "Other"), "expr": exprs[e["name"]],
-                    "constant": e["ref"] in CONSTANTS,
+                    "constant": e["ref"] in constants,
                     "box": e["sector"], "readers": [r for r in readers.get(e["ref"].lower(), []) if r["name"] != e["name"]]})
     return out

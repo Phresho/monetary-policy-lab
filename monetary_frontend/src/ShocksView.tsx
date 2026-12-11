@@ -154,7 +154,11 @@ export function ShocksView({ cat, s, set, run, compared, busy, onRunPair, upy }:
   })) : [];
 
   // the fitted shocks for the chosen rate source (the 'data' set has no monetary policy shocks: the rate is given)
-  const loadPreset = () => vi && set({ shocks: vi.presets[s.rate_source ?? 'rule'] ?? vi.preset, closed: true, meetings: false, t_stop: vi.t_stop, steady_start: true });
+  // 'ecb': the open loop on the ECB's steering rate with the fitted shocks, parameters and persistence (fit.py)
+  const isEcb = s.rate_source === 'ecb';
+  const loadPreset = () => vi && (isEcb
+    ? set({ shocks: vi.fit_ecb?.shocks ?? [], constants: vi.fit_ecb?.constants ?? {}, shock_tau: vi.fit_ecb?.shock_tau ?? {}, closed: false, meetings: false, t_stop: vi.t_stop, steady_start: true })
+    : set({ shocks: vi.presets[s.rate_source ?? 'rule'] ?? vi.preset, shock_tau: {}, closed: true, meetings: false, t_stop: vi.t_stop, steady_start: true }));
   const misses = cmpReady ? cmp.run!.episodes.flatMap(e => ['rate', 'gdp', 'inflation'].map(k => ({ e: e.episode as string, k, g: (e[k] as EpisodeGap).gap })))
     .filter(m => Math.abs(m.g) > MISS[m.k]).sort((a, b) => Math.abs(b.g) / MISS[b.k] - Math.abs(a.g) / MISS[a.k]) : [];
 
@@ -167,15 +171,16 @@ export function ShocksView({ cat, s, set, run, compared, busy, onRunPair, upy }:
         R 3.3 %, inflation 2.0 % and growth 1.5 % (2006: 3.1 %, 2.2 %, 3.4 %). Model inflation and growth are P(t)/P(t−1 yr) − 1 and the same for
         real GDP, as in the data. The shape matters more than the level: the correlation of the paths (and of their quarter-to-quarter changes) is the main score.</p>
       <div className="grid2 tight">
-        <label className="small">Policy rate after 2006 <select value={s.rate_source ?? 'rule'} onChange={e => set({ rate_source: e.target.value as 'rule' | 'data', closed: true, meetings: false })}>
+        <label className="small">Policy rate after 2006 <select value={s.rate_source ?? 'rule'} onChange={e => { const v = e.target.value as 'rule' | 'data' | 'ecb'; set({ rate_source: v, closed: v !== 'ecb', meetings: false }); }}>
           <option value="rule">From the policy rule (tests the rule and the economy)</option>
           <option value="data">The actual 3-month Euribor (tests the economy alone)</option>
+          <option value="ecb">Open loop: the ECB's steering rate from 2001 (fitted economy and shocks)</option>
         </select></label>
         <div className="row-actions">
           <button className="ghost" disabled={!vi} onClick={loadPreset}>Load the 2006–2025 shocks</button>
           <button className="primary" disabled={busy || !vi || !valNow}
             title="Two runs over 2001-2025: this scenario without shocks and with them, then the comparison with the data"
-            onClick={() => onRunPair({ ...s, closed: true, meetings: false })}>{busy ? 'Simulating… (two runs, about 1 minute)' : 'Run the validation'}</button>
+            onClick={() => onRunPair({ ...s, closed: !isEcb, meetings: false })}>{busy ? 'Simulating… (two runs, about 1 minute)' : 'Run the validation'}</button>
         </div>
       </div>
       {!valNow && <p className="muted note">Load the 2006–2025 shocks to set the run to 25 years (2001–2025) with the closed loop.</p>}
@@ -193,7 +198,7 @@ export function ShocksView({ cat, s, set, run, compared, busy, onRunPair, upy }:
           <small>changes {fmt(x.corr_changes)} · RMSE {fmt(x.rmse)} pt · bias {fmt(x.bias)} pt</small>
           {b && <small className="muted">without shocks: correlation {fmt(b.corr)}, RMSE {fmt(b.rmse)} pt</small>}
         </div>; })}</div>
-        <p className="muted note">Rate {run!.scenario.rate_source === 'data' ? 'from the data (Euribor), so its score is high by construction: the test is GDP and inflation' : 'from the policy rule'}. Grey bands: the episodes in the table below.</p>
+        <p className="muted note">Rate {run!.scenario.rate_source === 'data' ? 'from the data (Euribor), so its score is high by construction: the test is GDP and inflation' : run!.scenario.rate_source === 'ecb' ? 'given (open loop): the ECB\'s steering rate, MRO until Oct 2008, deposit rate after; the rate score compares it with the Euribor' : 'from the policy rule'}. Grey bands: the episodes in the table below.</p>
       </div>
       <div className="grid2">{['rate', 'gdp', 'inflation'].map(valChart)}</div>
       <div className="panel">

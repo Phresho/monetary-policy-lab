@@ -49,10 +49,10 @@ _ROWS = [
      "Investment_goods", "Capital goods per euro of investment x (1 + x) (K' = (1 - delta) K + eps_I I)."),
     ("mw", 9, "Wage mark-up", "Mark-up", 0.68, None, 0.10, "sigma", 0.01, "ar",
      "W_target", "Wage mark-up phi_W -> phi_W (1 + x)."),
-    ("mph", 10, "Domestic price mark-up (temporary port)", "Mark-up", 0.59, None, 0.13, "sigma", 0.01, "ar",
-     "B_mpl", "No price Phillips curve yet: labour demand B_mpl / (1 + x) as a stand-in."),
+    ("mph", 10, "Domestic price mark-up", "Mark-up", 0.59, None, 0.13, "sigma", 0.01, "ar",
+     "P_target", "The price firms aim at: P_target x (1 + x) (the price-setting block of the 10 Dec 2026 model)."),
     ("mpim", 12, "Import price mark-up", "Mark-up", 0.50, None, 1.10, "sigma", 0.01, "ar",
-     "B_imp_pay", "Import payments x (1 + x)."),
+     "B_imp_pay, P_target", "Import payments x (1 + x); the households' price target by the import share of their goods."),
     ("im", 14, "Import demand", "Demand", 0.85, 0.58, 6.49, "sigma", 0.01, "ar",
      "Goods_Imported", "Imported goods x (1 + x)."),
     ("ex", 15, "Export preference", "Demand", 0.88, None, 7.97, "sigma", 0.01, "ar",
@@ -61,15 +61,15 @@ _ROWS = [
      "B§R", "The policy rate deviates from the rule (or the given path) by x: a controller disturbance, not a plant one. "
      "Added after the rate smoothing R15 C8, which would otherwise filter it out."),
     ("pio", 17, "Perceived inflation objective", "Perception", None, None, 0.03, "sigma", 0.04, "iid",
-     "B_index", "Wage indexation to (1 - chi_W)(pi_bar + x)."),
+     "B_index, B_P_index", "Wage and price indexation to (1 - chi)(pi_bar + x)."),
     ("fd", 19, "Foreign demand (world trade)", "Foreign", 0.88, None, None, "%", 0.01, "ar",
      "Goods_Exported", "Exported goods x (1 + x); rho of shock 15 until the SVAR is looked up."),
     ("pf", 20, "Foreign prices", "Foreign", 0.90, None, None, "%", 0.01, "ar",
-     "B_imp_pay", "Import payments x (1 + x). rho = 0.9 assumed (SVAR not looked up)."),
+     "B_imp_pay, P_target", "Import payments x (1 + x); the households' price target by the import share of their goods. rho = 0.9 assumed (SVAR not looked up)."),
     ("rf", 21, "Foreign short-term interest rate", "Foreign", 0.90, None, None, "pp", 0.01, "ar",
      "R_for", "R_for + x. rho = 0.9 assumed (SVAR not looked up)."),
     ("oil", 24, "Oil price", "Foreign", 0.90, None, None, "%", 0.01, "ar",
-     "B_imp_pay", "Import payments x (1 + 0.157 x) (oil share in import costs 0.157). rho = 0.9 assumed."),
+     "B_imp_pay, P_target", "Import payments x (1 + 0.157 x) (oil share in import costs 0.157); the price target by the import share times 0.157. rho = 0.9 assumed."),
 ]
 _MISSING = [
     (6, "Permanent technology, transitory component", "Technology", "iid", "needs the level/growth split of trend technology"),
@@ -126,6 +126,11 @@ def _append(lines: list[str], name: str, text: str) -> None:
     lines[i] = lines[i].rstrip() + text
 
 
+# Import prices reach the households' price level through the share of imports in the goods left for them (10 Dec 2026
+# model: P_target = L_cons / HH_goods_supply has no import price of its own; about 0.24 at the start)
+IMPORT_SHARE = "I(Goods_Imported)/max(I(HH_goods_supply),1m)"
+
+
 def _port(lines: list[str], sid: str) -> None:
     x = f"V(n_sh_{sid})"
     if sid == "rp":
@@ -150,11 +155,13 @@ def _port(lines: list[str], sid: str) -> None:
     elif sid == "mw":
         _sub(lines, "B§W_target", "I=phi_W*", f"I=phi_W*(1+{x})*")
     elif sid == "mph":
-        _sub(lines, "B_mpl", "V=(1-alpha_prod)*", f"V=(1-alpha_prod)/(1+{x})*")
+        _append(lines, "B§P_target", f"*(1+{x})")
     elif sid in ("mpim", "pf"):
         _append(lines, "B_imp_pay", f"*(1+{x})")
+        _append(lines, "B§P_target", f"*(1+{IMPORT_SHARE}*{x})")
     elif sid == "oil":
         _append(lines, "B_imp_pay", f"*(1+0.157*{x})")
+        _append(lines, "B§P_target", f"*(1+{IMPORT_SHARE}*0.157*{x})")
     elif sid == "im":
         _append(lines, "B§Goods_Imported", f"*(1+{x})")
     elif sid in ("ex", "fd"):
@@ -163,18 +170,30 @@ def _port(lines: list[str], sid: str) -> None:
         _append(lines, "B§R", f"+{x}")
     elif sid == "pio":
         _sub(lines, "B_index", "(1-chi_W)*pi_bar", f"(1-chi_W)*(pi_bar+{x})")
+        _sub(lines, "B_P_index", "(1-chi_H)*pi_bar", f"(1-chi_H)*(pi_bar+{x})")
     elif sid == "rf":
         _append(lines, "B§R_for", f"+{x}")
     else:
         raise ValueError(f"unknown shock {sid}")
 
 
-def apply(lines: list[str], windows: list, vintage: str = "wp2200", smooth: float = 5.0) -> list[str]:
+def catalogue_with(vintage: str = "wp2200", tau_factor: dict | None = None) -> dict:
+    """The catalogue by id, with the persistence of some shocks scaled: tau -> tau x factor (rho -> rho^(1/factor)).
+    NAWM-II's AR(1) coefficients are posterior modes, not exact; the 2006-2025 fit may move them a little (fit.py)."""
+    cat = {c["id"]: dict(c) for c in catalogue(vintage) if c["id"]}
+    for sid, f in (tau_factor or {}).items():
+        if sid in cat and cat[sid]["tau"] is not None:
+            cat[sid]["tau"] = cat[sid]["tau"] * float(f)
+            cat[sid]["rho"] = math.exp(-30.0 / cat[sid]["tau"])
+    return cat
+
+
+def apply(lines: list[str], windows: list, vintage: str = "wp2200", smooth: float = 5.0, tau_factor: dict | None = None) -> list[str]:
     """Add the shock states and their ports for the windows (objects with shock, size, start, length; start and length
     in time units, size in the shock's unit). Returns the ids of the shocks used. Without windows nothing changes."""
     if not windows:
         return []
-    cat = {c["id"]: c for c in catalogue(vintage) if c["id"]}
+    cat = catalogue_with(vintage, tau_factor)
     by: dict[str, list] = {}
     for w in windows:
         if w.shock not in cat:
@@ -249,13 +268,14 @@ def gfc_measures(t, run_series: dict, t0: float) -> dict:
             "rate_cut": float(100 * (after - before))}
 
 
-def shape(windows: list, vintage: str = "wp2200", smooth: float = 5.0, t_stop: float = 1600.0, dt: float = 0.25) -> dict:
+def shape(windows: list, vintage: str = "wp2200", smooth: float = 5.0, t_stop: float = 1600.0, dt: float = 0.25,
+          tau_factor: dict | None = None) -> dict:
     """The shock states x(t) of the windows without running the model: the same plateau innovation and RC (AR(1))
     circuit as apply(), integrated exactly per step (x' = u - x/tau: x <- x e^(-dt/tau) + u tau (1 - e^(-dt/tau)), u at the
     step's middle). iid shocks are the plateau itself. Returns {id: x on the grid t (model units)} and the
     innovation rate u of each shock (model units per time unit)."""
     import numpy as np
-    cat = {c["id"]: c for c in catalogue(vintage) if c["id"]}
+    cat = catalogue_with(vintage, tau_factor)
     t = np.arange(0.0, t_stop + 1e-9, dt)
     tm = t + dt / 2
 

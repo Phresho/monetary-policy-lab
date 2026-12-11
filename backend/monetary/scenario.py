@@ -46,6 +46,11 @@ PARAM_INFO = {
     "sig_C": ("Consumption rate sensitivity σ_C", "C_star = C_tgt × trend × (1 − σ_C (R_Savings − Rs_ss)): how far planned consumption spending moves per point of the savings rate. With prices set by spending over goods, this is also how hard the price level reacts to a rate change.", "", 1, (0.0, 5.0)),
     "k_C": ("Consumption adjustment k_C", "Consumption_decision = k_C (L_cons − C_star): how fast consumption spending follows its plan (k_C ≥ 10 was unstable).", "", 1, (0.01, 2.0)),
     "tau_W": ("Wage adjustment time τ_W", "Time constant of the nominal wage toward its target W_target (time units; 120 = 1 year).", "time units", 1, (30.0, 1200.0)),
+    "xi_H": ("Price stickiness ξ_H", "Calvo probability that a price is not reset in a quarter (NAWM-II 0.82): the price level moves toward P_target with time constant τ_P = −30 / ln ξ_H.", "", 1, (0.3, 0.97)),
+    "chi_H": ("Price indexation χ_H", "Share of price changes indexed to past (filtered) inflation; the rest to the objective π̄ (NAWM-II 0.23).", "", 1, (0.0, 1.0)),
+    "chi_W": ("Wage indexation χ_W", "Share of wage changes indexed to past inflation; the rest to the objective π̄.", "", 1, (0.0, 1.0)),
+    "tau_ret": ("Retail rate adjustment time τ_ret", "Time constant of the retail lending rate toward its target (time units; 120 = 1 year).", "time units", 1, (10.0, 600.0)),
+    "tau_I": ("Investment adjustment time τ_I", "Sets the investment inertia L_I and its damping gam_Q (time units).", "time units", 1, (60.0, 1200.0)),
     "X_g": ("Trade volume X_g", "Goods exported and goods imported per time unit (both read X_g; 16 % of GDP at the start).", "goods/time unit", 1, (0.0, 0.5)),
 }
 _CONST_RE = re.compile(r"^B§(\w+)\s+(\S+)\s+(\S+)\s+I\s*=\s*([-+]?[0-9.]+(?:[eE][-+]?\d+)?)\s*$")
@@ -131,9 +136,13 @@ class Scenario(BaseModel):
     shocks: list[ShockWindow] = Field(default_factory=list, max_length=40)
     shock_vintage: Literal["wp2200", "v1.5"] = "wp2200"
     shock_smooth: float = Field(5.0, ge=1, le=30)    # w of the tanh edges, time units
+    # persistence per shock: tau -> tau x factor (fit.py moves NAWM-II's rho a little); missing ids keep the catalogue's
+    shock_tau: dict[str, float] = Field(default_factory=dict)
     # Validation (validation.py): "data" makes the rate follow the 3-month Euribor from 2006Q1 (t = validation.RUN_IN) on,
-    # after the rule in the run-in; needs the closed loop. "rule": the rule (or the open-loop path) as above.
-    rate_source: Literal["rule", "data"] = "rule"
+    # after the rule in the run-in; needs the closed loop. "ecb": open loop, the rate is the ECB's steering rate over the
+    # whole run (2001-2005 in the run-in, 2006-2025 after it); needs the open loop. "rule": the rule (or the open-loop
+    # path) as above.
+    rate_source: Literal["rule", "data", "ecb"] = "rule"
 
     @field_validator("constants")
     @classmethod
@@ -237,7 +246,12 @@ def build(s: Scenario) -> list[str]:
             raise ValueError("rate_source 'data' needs the closed loop without meetings")
         from . import validation
         validation.set_data_rate(lines)
-    sh.apply(lines, s.shocks, s.shock_vintage, s.shock_smooth)   # last: the ports read the final lines (B§R, R_for)
+    if s.rate_source == "ecb":
+        if s.closed:
+            raise ValueError("rate_source 'ecb' is the open loop: set closed to false")
+        from . import validation
+        validation.set_ecb_rate(lines)
+    sh.apply(lines, s.shocks, s.shock_vintage, s.shock_smooth, s.shock_tau)   # last: the ports read the final lines (B§R, R_for)
     if s.t_stop != T_STOP:
         set_tstop(lines, s.t_stop)
     return lines
@@ -354,7 +368,9 @@ def run(s: Scenario) -> dict:
     t0 = time.time()
     lines = build(s)
     if s.steady_start:
-        st = _steady(json.dumps(lines))
+        # the shock windows start after t = 0 (their states are 0 at the start), so the steady start is that of the
+        # run without them: one solve serves every shock scenario on the same model and parameters
+        st = _steady(json.dumps(build(s.model_copy(update={"shocks": []})) if s.shocks else lines))
         traces = ng.run_lines(lines, st.ic_signals, st.override)
     else:
         traces = ng.run_lines(lines, nl.IC_SIGNALS)

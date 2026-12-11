@@ -1,5 +1,6 @@
 """API and static front end for the monetary policy app."""
 from __future__ import annotations
+import json
 import mimetypes
 import threading
 from pathlib import Path
@@ -109,12 +110,72 @@ def create_app() -> FastAPI:
                 "shocks": [{"id": sid, "name": cat[sid]["name"], "kind": cat[sid]["kind"], "tau": cat[sid]["tau"],
                             "values": [round(float(v) * 100, 6) for v in x[k]]} for sid, x in r["states"].items()]}
 
+    @app.get("/api/nawm2")
+    def nawm2_summary():
+        """Model E (NAWM-II as a multiport circuit): its elements with their NAWM-II reference, and what differs from the
+        lab's model. Read from the netlist only; nothing is simulated."""
+        from . import nawm2
+        return nawm2.summary()
+
+    @app.get("/api/nawm2/map")
+    def nawm2_map():
+        """Model E's own LTspice drawing with every element's expression, NAWM-II tag and what it reads."""
+        from . import nawm2
+        return nawm2.schematic_map()
+
+    @app.get("/api/nawm2/model/map")
+    def nawm2_model_map():
+        """Model E in the lab map's format: the original page's figure (loop, agents, circuit) for E."""
+        from . import nawm2
+        return nawm2.model_map_e()
+
+    @app.get("/api/nawm2/dashboard")
+    def nawm2_dashboard():
+        from . import nawm2
+        return nawm2.dashboard_e()
+
+    @app.post("/api/nawm2/trace")
+    def nawm2_trace(request: dict):
+        """One element of model E's run (the validation run with its fitted shaped disturbances, 2001-2025)."""
+        from . import nawm2_run
+        with SLOTS:
+            try:
+                return nawm2_run.element_trace(str(request.get("element", "")))
+            except KeyError as error:
+                raise HTTPException(404, str(error)) from error
+
+    @app.post("/api/nawm2/wireflow")
+    def nawm2_wireflow(request: dict | None = None):
+        from . import nawm2_run
+        with SLOTS:
+            return nawm2_run.wire_currents()
+
+    @app.post("/api/nawm2/dashboard/values")
+    def nawm2_dashboard_values(request: dict | None = None):
+        from . import nawm2_run
+        with SLOTS:
+            return nawm2_run.dashboard_values()
+
+    @app.get("/api/nawm2/validation")
+    def nawm2_validation():
+        """E against euro-area data 2006-2025 (nawm2_validation.py); 404 before it has run."""
+        from . import nawm2_validation as nv
+        if not nv.OUT.exists():
+            raise HTTPException(404, "run python -m monetary.nawm2_validation first")
+        return json.loads(nv.OUT.read_text(encoding="utf-8"))
+
+    @app.get("/api/nawm2/shocks")
+    def nawm2_shocks():
+        """Model E's NAWM-II shocks: where each enters, its persistence, one innovation's shape and the scheduled events."""
+        from . import nawm2
+        return nawm2.shocks()
+
     @app.get("/api/validation")
     def validation_info():
         """Euro-area data 2006-2025, the run-in, the 2006-2025 shock preset and the episodes."""
         from . import validation as va
         return {"data": va.data(), "run_in": va.RUN_IN, "t_stop": va.T_STOP, "years": va.YEARS,
-                "preset": va.preset(), "presets": {k: va.preset(k) for k in va.PRESETS}, "episodes": [{"from": a, "to": b, "name": n} for a, b, n in va.EPISODES],
+                "preset": va.preset(), "presets": {k: va.preset(k) for k in va.PRESETS}, "fit_ecb": va.fit_ecb(), "episodes": [{"from": a, "to": b, "name": n} for a, b, n in va.EPISODES],
                 "indicators": [{"key": k, "label": l, "data": d} for k, l, d in va.INDICATORS]}
 
     @app.post("/api/validation/compare")
@@ -256,6 +317,6 @@ def create_app() -> FastAPI:
     def index():
         if not (DIST / "index.html").exists():
             raise HTTPException(503, "Front end not built. Run npm run build in monetary_frontend/.")
-        return FileResponse(DIST / "index.html")
+        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-store"})
 
     return app

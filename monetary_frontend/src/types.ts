@@ -11,7 +11,8 @@ export interface Scenario {
   // economic shocks (NAWM-II catalogue): innovation windows, persistence vintage, edge smoothing (time units)
   shocks?: ShockWindow[]; shock_vintage?: 'wp2200' | 'v1.5'; shock_smooth?: number;
   // run length (time units) and, for the 2006-2025 validation, where the rate comes from after the run-in
-  t_stop?: number; rate_source?: 'rule' | 'data';
+  t_stop?: number; rate_source?: 'rule' | 'data' | 'ecb';
+  shock_tau?: Record<string, number>;   // persistence per shock: tau x factor (the open-loop fit moves NAWM-II's rho a little)
 }
 // One innovation window: total size in the shock's unit (sigma, % or pp), from start over length (time units).
 export interface ShockWindow { shock: string; size: number; start: number; length: number; note?: string }
@@ -28,6 +29,7 @@ export interface DataSeries { label: string; unit: string; ecb_key: string; note
 export interface ValidationInfo {
   data: { description: string; quarters: string[]; year: number[]; series: Record<string, DataSeries> };
   run_in: number; t_stop: number; years: number; preset: ShockWindow[]; presets: Record<string, ShockWindow[]>;
+  fit_ecb?: { shocks: ShockWindow[]; constants: Record<string, number>; shock_tau: Record<string, number> } | null;   // the open-loop fit (fit.py)
   episodes: { from: number; to: number; name: string }[]; indicators: { key: string; label: string; data: string }[];
 }
 export interface Score { label: string; corr: number; corr_changes: number; rmse: number; bias: number }
@@ -48,5 +50,5 @@ export interface ConstantVar { name: string; ref: string; label: string; info: s
 
 export function autoLabel(id: number, s: Scenario): string {
   const policy = s.closed ? `rule Kp ${s.kp} · Ki ${s.ki} · Kd ${s.kd}${s.meetings ? ` · meetings ${s.meeting_weeks} wk / ${s.meeting_step_bp}–${s.meeting_step_bp * s.meeting_max_steps} bp` : ''}` : s.step_pct === 0 ? `fixed rate ${s.rate_pct}%` : `rate ${s.rate_pct}% ${s.step_pct >= 0 ? '+' : ''}${s.step_pct} pt`;
-  return `#${id} ` + policy + (s.crisis ? ` · 2008 crisis −${s.crisis_loss_pct}% NW` : '') + (s.shocks?.length ? ` · ${s.shocks.length} shock window${s.shocks.length > 1 ? 's' : ''}` : '') + (s.rate_source === 'data' ? ' · rate = Euribor' : '') + (s.t_stop && s.t_stop !== 1600 ? ` · ${(s.t_stop / 120).toFixed(0)} yr` : '');
+  return `#${id} ` + policy + (s.crisis ? ` · 2008 crisis −${s.crisis_loss_pct}% NW` : '') + (s.shocks?.length ? ` · ${s.shocks.length} shock window${s.shocks.length > 1 ? 's' : ''}` : '') + (s.rate_source === 'data' ? ' · rate = Euribor' : s.rate_source === 'ecb' ? ' · open loop, rate = ECB' : '') + (s.t_stop && s.t_stop !== 1600 ? ` · ${(s.t_stop / 120).toFixed(0)} yr` : '');
 }

@@ -28,12 +28,14 @@ def _on(w, p) -> bool:
     return (x2 - x1) * (p[1] - y1) == (y2 - y1) * (p[0] - x1)
 
 
-@lru_cache(maxsize=1)
-def topology() -> dict:
-    """Wire segments, their node, and per node a rooted tree: for every vertex its parent edge and the pins on it."""
-    d = schematic.parse()
+@lru_cache(maxsize=2)
+def topology(asc: str | None = None, model: str | None = None) -> dict:
+    """Wire segments, their node, and per node a rooted tree: for every vertex its parent edge and the pins on it.
+    The lab's drawing and netlist by default; another pair (model E) by path."""
+    from pathlib import Path
+    d = schematic.parse() if asc is None else schematic.parse(Path(asc))
     net = schematic.nets(d)
-    lines = nl.read_model()
+    lines = nl.read_model() if model is None else nl.read_model(Path(model))
     nodes = {l.split()[0]: l.split()[1:3] for l in lines if l and not l.startswith((".", "*")) and l[0] not in "Kk"}
     node_of_net: dict = {}
     for s in d["symbols"]:
@@ -93,10 +95,12 @@ def topology() -> dict:
 
 def wire_currents(s: Scenario) -> dict:
     """Current along every non-ground wire segment, positive in the segment's drawn direction (p[0:2] -> p[2:4])."""
-    topo = topology()
-    traces = recent_traces(s)
+    return currents_of(topology(), recent_traces(s), s.t_stop)
+
+
+def currents_of(topo: dict, traces: dict, t_stop: float) -> dict:
     low = {k.lower(): k for k in traces}
-    t = np.arange(0, s.t_stop + 1e-9, STEP_YEARS * UNITS_PER_YEAR)
+    t = np.arange(0, t_stop + 1e-9, STEP_YEARS * UNITS_PER_YEAR)
     cur = {}
     def current(el):
         if el not in cur:
